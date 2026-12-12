@@ -81,7 +81,7 @@ class EnterpriseBotTests(unittest.TestCase):
             self.assertTrue(self.bot._pending.empty())
         self.bot.accept(direct)
         queued = self.bot._pending.get_nowait()
-        self.bot._process(queued)
+        self.bot._process(*queued)
         self.bot.sender.reply_to_direct_message.assert_called_once_with("owner", "hello", "answer")
         self.assertTrue(self.router.process.call_args.args[0].is_direct)
         self.bot.accept(dict(self.event(), msgId="allowed-group"))

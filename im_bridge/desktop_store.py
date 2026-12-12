@@ -60,6 +60,11 @@ class DesktopStore:
                     message_key TEXT PRIMARY KEY, footer TEXT NOT NULL);
             """)
 
+            from .project_workspace import install_catalog
+            from .work_ledger import install
+            install_catalog(db)
+            install(db)
+
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -106,11 +111,23 @@ class DesktopStore:
                     raise ValueError("名单字段必须为文本")
                 if stream and key == "users" and not item.get("corp_id", "").strip():
                     raise ValueError("钉钉私聊必须填写企业 ID")
+        owners = [u for u in body["users"] if u.get("task_owner") == "yes"]
+        if owners and (not stream or len(owners) != 1):
+            raise ValueError("只可指定一位钉钉企业机器人任务本人。")
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if stream:
+                from .work_inbox import ding_owner
+                previous = ding_owner(self, db)
             db.execute("INSERT OR REPLACE INTO access_policies VALUES (?, ?)", (platform, json.dumps(body)))
+            if stream and previous and previous != ding_owner(self, db) and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='work_inbox_access'"
+            ).fetchone():
+                db.execute("""UPDATE work_inbox_access SET shared=-1
+                    WHERE task IN (SELECT task FROM work_requests WHERE owner=?)""", (previous,))
 
-    def allows(self, platform, direct, chat_id, sender_id, corp_id=""):
-        p = self.policy(platform)
+    def allows(self, platform, direct, chat_id, sender_id, corp_id="", *, db=None):
+        p = self.policy(platform, db)
         mode = p["direct_mode" if direct else "group_mode"]
         if mode == "deny":
             return False
@@ -176,6 +193,9 @@ class DesktopStore:
         if not pairs:
             return ()
         with self.connect() as db:
+            from .project_workspace import execution_choice, history_filter
+            db.execute("BEGIN")
+            eligible, args = history_filter(db, execution_choice(db, current_key))
             current = db.execute("SELECT id FROM chat_messages WHERE conversation_id=? AND message_key=? AND role='user'",
                                  (cid, current_key)).fetchone()
             if current is None:
@@ -192,7 +212,8 @@ class DesktopStore:
                 WHERE u.conversation_id=? AND u.role='user' AND u.id<? AND a.id<?
                   AND u.status IN ('generated','sent','delivered','failed')
                   AND a.status IN ('generated','sent','delivered','failed')
-                ORDER BY u.id DESC LIMIT ?""", (cid, current["id"], current["id"], pairs)).fetchall()
+                  AND {eligible}
+                ORDER BY u.id DESC LIMIT ?""", (cid, current["id"], current["id"], *args, pairs)).fetchall()
             image_counts = {}
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_attachments'").fetchone():
                 image_counts = {row["user_key"]: db.execute(
@@ -323,6 +344,7 @@ class DesktopStore:
     def messages(self, cid, before=0, limit=100, *, keys=None, oldest=0):
         self.reconcile_executions(cid)
         with self.connect() as db:
+            db.execute("BEGIN")
             membership = "conversation_id=?"
             members = (cid,)
             if self.config.agent.topic_routing:
@@ -364,7 +386,7 @@ class DesktopStore:
                 row["execution"] = runs[row["message_key"]]
         return result
 
-    def start_execution(self, cid, key, *, resume=False, db=None):
+    def start_execution(self, cid, key, *, resume=False, db=None, selection=None):
         from .channel_status import process_started
         rid, now = uuid.uuid4().hex, time.time()
         started = process_started(os.getpid())
@@ -377,7 +399,14 @@ class DesktopStore:
                     OR executions.owner_started!=excluded.owner_started"""
             db.execute(sql, (rid, cid, key, "running", now, now, os.getpid(), started))
             if resume:
-                rid = db.execute("SELECT id FROM executions WHERE message_key=?", (key,)).fetchone()["id"]
+                saved_id = db.execute("SELECT id FROM executions WHERE message_key=?", (key,)).fetchone()["id"]
+                if saved_id != rid:
+                    # A resumed legacy run must never be claimed by the newly active project.
+                    from .project_workspace import execution_choice
+                    selection = execution_choice(db, key)
+                    rid = saved_id
+            from .work_ledger import start
+            start(db, rid, cid, selection)
         return rid
 
     def step(self, rid, key, kind, title, text, status, *, db=None):
@@ -398,6 +427,8 @@ class DesktopStore:
         now = time.time()
         with (self.connect() if db is None else nullcontext(db)) as db:
             db.execute("UPDATE executions SET state=?,updated_at=?,ended_at=? WHERE id=? AND state='running'", (state, now, now, rid))
+            from .work_ledger import finish
+            finish(db, rid, state)
             # Missing completion events must not be invented as successful steps.
             db.execute("UPDATE execution_steps SET status='interrupted',updated_at=? WHERE execution_id=? AND status='running'", (now, rid))
 

@@ -105,6 +105,10 @@ class DingTalkStreamBot:
             finally:
                 with self._lock:
                     self._accepting.discard(key)
+        revision = None
+        if not group and isinstance(store, DesktopStore):
+            from .project_workspace import queued_revision
+            revision = queued_revision(store, "dingtalk_dm")
         with self._lock:
             if key in self._seen:
                 return True
@@ -113,7 +117,7 @@ class DingTalkStreamBot:
             # Submit before waking the worker so received/thinking/done stay ordered.
             self._feedback.submit(self._set_status, data, "received")
             try:
-                self._pending.put_nowait(dict(data))
+                self._pending.put_nowait((dict(data), revision))
             except queue.Full:
                 return False
             self._seen.append(key)
@@ -170,7 +174,7 @@ class DingTalkStreamBot:
                 raise
         return str(path)
 
-    def _process(self, data: dict) -> None:
+    def _process(self, data: dict, revision: int | None = None) -> None:
         group = str(data.get("conversationType")) == "2"
         store = getattr(self.router, "desktop_store", None)
         if isinstance(store, DesktopStore) and not store.allows("dingtalk", not group, data.get("conversationId", ""),
@@ -238,11 +242,15 @@ class DingTalkStreamBot:
             sender_name=data.get("senderNick", ""), local_files=files,
             platform_msg_id=data["msgId"], bot_instance=self.sender.robot_code,
             is_direct=not group, sender_corp_id=data.get("senderCorpId", ""),
-            attachment_loader=loader, raw=data,
+            attachment_loader=loader, raw=data, queued_revision=revision,
             chat_title=(data.get("conversationTitle") or "") if group else "",
         )
         from .reception_dispatcher import dispatch_reply
         def deliver(reply):
+            if getattr(reply, "project_recall", None):
+                from .work_ledger import recall_still_allowed
+                if not recall_still_allowed(self.router.agent_routing, message, reply):
+                    return
             def send_file(path):
                 result = (self.sender.send_file_to_group(chat, path) if group
                           else self.sender.send_file_to_user(user, path))
@@ -269,14 +277,14 @@ class DingTalkStreamBot:
         while True:
             data = self._pending.get()
             try:
-                self._process_queued(data)
+                self._process_queued(*data)
             finally:
                 self._pending.task_done()
 
-    def _process_queued(self, data: dict) -> None:
+    def _process_queued(self, data: dict, revision: int | None = None) -> None:
         self._feedback.submit(self._set_status, data, "thinking")
         try:
-            self._process(data)
+            self._process(data, revision)
         except Exception as error:
             # HTTP exceptions may contain signed URLs; log safe metadata only.
             logger.error("Bot message failed: msg_id=%s error=%s",

@@ -26,6 +26,7 @@ struct ComponentSetupView: View {
     @State private var error: String?
     @State private var notice: String?
     @State private var pendingSlot: String?
+    @State private var confirmRestart = false
     @State private var confirm = false
     var samOnly: Bool
     init(initialSlot: String = "sam", samOnly: Bool = false) {
@@ -123,11 +124,25 @@ struct ComponentSetupView: View {
                 } else if !busy {
                     Button("重新读取配置") { Task { await load() } }
                 }
+                if !samOnly {
+                    Divider()
+                    RestartCheckView(busy: busy || desktop.restartingControl)
+                    Button("检查并重启本机服务…") { confirmRestart = true }
+                        .disabled(busy || dirty || desktop.restartingControl || desktop.controlling || desktop.hasActiveWork)
+                        .confirmationDialog("重启时会暂时断开消息接收，确认继续？", isPresented: $confirmRestart) {
+                            Button("重启本机服务") { Task { await desktop.restartControl() } }
+                            Button("取消", role: .cancel) {}
+                        }
+                }
                 if busy { ProgressView().controlSize(.small) }
                 if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
                 if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled) }
             }
+            if !samOnly, let result = desktop.restartResult {
+                FeedbackLabel(result.text, result.tone)
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(desktop.restartingControl)
         .task(id: slot + String(desktop.connected)) { if desktop.connected { await load() } }
         .onChange(of: dirty) { modified in
             navigation.hasUnsavedChanges = modified

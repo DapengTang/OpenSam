@@ -39,7 +39,7 @@ def owner_id(config):
     return receiver.feishu.owner_open_id
 
 
-def candidates(db, owner, visibility, reference):
+def candidates(db, owner, visibility, reference, scope):
     if not owner:
         return []
     # Both current identity and a verified private route in that identity's DM are required.
@@ -48,9 +48,10 @@ def candidates(db, owner, visibility, reference):
         SELECT DISTINCT t.*, '' AS agent FROM conversations c
         JOIN sam_task_routes r ON r.cid=c.id AND r.actor=?
         JOIN sam_tasks t ON t.id=r.task
-        WHERE c.platform='feishu' AND c.is_direct=1 AND json_extract(r.decision,'$.visibility')=?
+        LEFT JOIN sam_task_projects p ON p.task=t.id
+        WHERE COALESCE(p.scope,'')=? AND c.platform='feishu' AND c.is_direct=1 AND json_extract(r.decision,'$.visibility')=?
         ORDER BY t.project_name,t.name,t.id
-    """, (owner, visibility))
+    """, (owner, scope, visibility))
     exact, partial = [], []
     query = "".join(reference.casefold().split())
     for row in rows:

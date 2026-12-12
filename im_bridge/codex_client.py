@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from . import usage_meter
 from .agent_base import AgentClient, AgentResult, SessionContext
 from .config_loader import CodexConfig
 from .workspace_access import WorkspaceAccessPolicy
@@ -187,7 +188,7 @@ class CodexClient(AgentClient):
         return CodexClient.read_only_answer(config, prompt, model, images)
 
     @staticmethod
-    def read_only_answer(config, prompt, model, images=(), *, persist=False, native=""):
+    def read_only_answer(config, prompt, model, images=(), *, persist=False, native="", private_input=False):
         """Answer with a read-only CLI profile, optionally resuming a bound topic."""
         cmd = [config.cli_command, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                "--strict-config", "--json", "-c", 'default_permissions="comment"',
@@ -208,9 +209,16 @@ class CodexClient(AgentClient):
                 path = Path(directory) / (f"image-{index + 1}" + suffix)
                 path.write_bytes(data)
                 cmd.extend(["--image", str(path)])
-            cmd.extend(["--", prompt])
-            result = run_codex(cmd, cwd=directory, timeout=min(config.cli_timeout, 120),
-                               env={**os.environ, **config.cli_env})
+            options = dict(cwd=directory, timeout=min(config.cli_timeout, 120),
+                           env={**os.environ, **config.cli_env})
+            if private_input:
+                # Pass project text via an anonymous file descriptor, never in argv.
+                with tempfile.TemporaryFile() as source:
+                    source.write(prompt.encode("utf-8"))
+                    source.seek(0)
+                    result = run_codex([*cmd, "--", "-"], stdin=source, **options)
+            else:
+                result = run_codex([*cmd, "--", prompt], **options)
         thread, text = CodexClient._parse_jsonl(result.stdout)
         return AgentResult(result.protocol_terminal == "completed", text=text, native_session_id=thread if persist else "")
 
@@ -450,7 +458,7 @@ class CodexClient(AgentClient):
         if session_ctx and session_ctx.working_dir:
             body["working_dir"] = session_ctx.working_dir
         try:
-            resp = httpx.post(url, json=body, headers=headers, timeout=self.config.cli_timeout)
+            resp = usage_meter.post("codex", httpx.post, url, json=body, headers=headers, timeout=self.config.cli_timeout)
             resp.raise_for_status()
             data = resp.json()
             text = (

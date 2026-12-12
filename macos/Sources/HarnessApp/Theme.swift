@@ -118,8 +118,74 @@ enum Palette {
     static let wash = adaptive(light: 0.945, dark: 0.055)
     static let line = Color.primary.opacity(0.10)
     static let controlHint = Color.primary.opacity(0.72)
+    static let success = adaptive(light: NSColor(srgbRed: 0.08, green: 0.40, blue: 0.25, alpha: 1),
+                                  dark: NSColor(srgbRed: 0.47, green: 0.86, blue: 0.62, alpha: 1))
+    static let failure = adaptive(light: NSColor(srgbRed: 0.68, green: 0.11, blue: 0.16, alpha: 1),
+                                  dark: NSColor(srgbRed: 1, green: 0.53, blue: 0.55, alpha: 1))
     static let localMessage = adaptive(light: NSColor(srgbRed: 0.65, green: 0.16, blue: 0.20, alpha: 1), dark: .systemRed)
     static let platformMessage = adaptive(light: NSColor(srgbRed: 0.12, green: 0.38, blue: 0.22, alpha: 1), dark: .systemGreen)
+}
+
+enum FeedbackTone: String, Decodable {
+    case neutral, success, failure
+
+    var color: Color {
+        switch self {
+        case .success: return Palette.success
+        case .failure: return Palette.failure
+        case .neutral: return .secondary
+        }
+    }
+
+    var symbol: String? {
+        switch self {
+        case .success: return "checkmark.circle"
+        case .failure: return "exclamationmark.circle"
+        case .neutral: return nil
+        }
+    }
+
+    static func phase(_ phase: String) -> Self {
+        switch phase {
+        case "done", "ready", "online", "polling", "succeeded", "complete", "completed", "answered", "sent", "parsed":
+            return .success
+        case "failed", "timed_out", "conflict", "unreadable", "dependency_missing", "limit_exceeded": return .failure
+        default: return .neutral
+        }
+    }
+
+    static func confirmed(_ flag: Bool?) -> Self { flag == true ? .success : .neutral }
+}
+
+struct FeedbackMessage: Equatable {
+    let text: String
+    let tone: FeedbackTone
+
+    init(_ text: String, _ tone: FeedbackTone) {
+        self.text = text
+        self.tone = tone
+    }
+}
+
+struct FeedbackLabel: View {
+    let message: String
+    let tone: FeedbackTone
+
+    init(_ message: String, _ tone: FeedbackTone) {
+        self.message = message
+        self.tone = tone
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let symbol = tone.symbol {
+                Image(systemName: symbol)
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: message)
+        }
+        .foregroundStyle(tone.color)
+    }
 }
 
 struct ConversationCardBackground: View {

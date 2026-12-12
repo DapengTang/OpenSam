@@ -108,7 +108,13 @@ struct PermissionsView: View {
         panels.present { dismiss in
             PermissionEntryEditor(draft: item, stream: stream, platform: platform, close: dismiss) { entry in
                 if item.user {
-                    if let index = item.index { policy.users[index] = entry } else { policy.users.append(entry) }
+                    var updated = entry
+                    if let index = item.index {
+                        if policy.users[index].id != entry.id || policy.users[index].corp_id != entry.corp_id {
+                            updated.task_owner = nil
+                        }
+                        policy.users[index] = updated
+                    } else { policy.users.append(entry) }
                 } else {
                     if let index = item.index { policy.groups[index] = entry } else { policy.groups.append(entry) }
                 }
@@ -179,6 +185,16 @@ struct PermissionsView: View {
                                         Text(entry.id).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                     }
                                     Spacer(minLength: 12)
+                                    if user && stream {
+                                        Toggle("任务本人", isOn: Binding(
+                                            get: { entry.task_owner == "yes" },
+                                            set: { enabled in
+                                                for i in policy.users.indices {
+                                                    policy.users[i].task_owner = enabled && index == i ? "yes" : nil
+                                                }
+                                            }
+                                        )).help("仅选自己的账号。保存后可私聊登记规划需求，查询并确认 Mac 单独分享的方案和汇总。")
+                                    }
                                     Button("编辑") { edit(PermissionEditor(user: user, index: index, entry: entry)) }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
                                     Button {
                                         if user { policy.users.remove(at: index) } else { policy.groups.remove(at: index) }

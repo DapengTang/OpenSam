@@ -3,7 +3,11 @@ import AppKit
 
 @MainActor
 final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: DesktopModel?
+    static let launchModel = DesktopModel(isCyberSAM: ProductProfile.isCyberSAM)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.launchModel.startAtLaunch()
+    }
+    func applicationWillTerminate(_ notification: Notification) { Self.launchModel.shutdown() }
     private var quitting = false
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -11,7 +15,8 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isCyberSAM else { return .terminateNow }
+        let model = Self.launchModel
+        guard model.isCyberSAM else { return .terminateNow }
         if !quitting {
             quitting = true
             Task {
@@ -26,7 +31,7 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct HarnessApp: App {
     @NSApplicationDelegateAdaptor(DesktopAppDelegate.self) private var delegate
-    @StateObject private var model = DesktopModel(isCyberSAM: ProductProfile.isCyberSAM)
+    @StateObject private var model = DesktopAppDelegate.launchModel
     @StateObject private var theme = ThemeStore()
     @StateObject private var navigation = SettingsNavigation(isCyberSAM: ProductProfile.isCyberSAM)
     @StateObject private var panels = WorkspacePanels()
@@ -36,10 +41,6 @@ struct HarnessApp: App {
                 .navigationTitle(theme.assistantProfile.name(or: "CyberSAM"))
                 .modifier(ThemeRoot()).environmentObject(model).environmentObject(theme).environmentObject(navigation)
                 .environmentObject(panels)
-                .onAppear {
-                    delegate.model = model
-                    model.startAtLaunch()
-                }
                 .alert("服务启动异常", isPresented: Binding(get: { model.startupAlert != nil },
                                                     set: { if !$0 { model.startupAlert = nil } })) {
                     if model.connected, model.deepSeekService?.state == "failed", navigation.page != .deepSeek,
@@ -50,7 +51,6 @@ struct HarnessApp: App {
                     }
                     Button("关闭", role: .cancel) { }
                 } message: { Text(model.startupAlert ?? "") }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.shutdown() }
         }
         .defaultSize(width: 1180, height: 800)
         .windowStyle(.hiddenTitleBar)
@@ -85,6 +85,7 @@ struct WorkspaceView: View {
     @State private var dividerHovered = false
     @State private var avatarHovered = false
     @State private var appActive = NSApp?.isActive ?? true
+    @State private var showingProjectHistory = false
     @State private var pollWake = 0
     var filtered: [Conversation] {
         model.conversations.filter { item in
@@ -113,6 +114,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: query) { _ in model.updateListFilter(query:query, source:source) }
         .onChange(of: source) { _ in model.updateListFilter(query:query, source:source) }
+        .sheet(isPresented: $showingProjectHistory) { ProjectHistoryView().environmentObject(model) }
         .task(id: pollWake) {
             while !Task.isCancelled {
                 await model.refresh()
@@ -358,6 +360,14 @@ struct WorkspaceView: View {
             HStack {
                 Text("对话记录")
                 Spacer()
+                if model.isCyberSAM, model.projectWorkspace?.path.isEmpty == false {
+                    Button { showingProjectHistory = true } label: {
+                        Label("本项目", systemImage: "folder")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .disabled(!model.connected)
+                    .help("只查看当前项目的问答记录")
+                }
                 Button { Task { await model.refresh(forceHistory:true) } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).help("刷新历史记录").disabled(!model.connected)
             }.font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 10)
             historyFilters

@@ -57,6 +57,9 @@ class IncomingMessage:
     topic_decision: Any = field(default=None, repr=False)
     topic_audience: str = ""
     topic_lane: str = ""
+    workspace_snapshot: Any = field(default=None, repr=False)
+    project_intent: tuple | None = field(default=None, repr=False)
+    queued_revision: int | None = field(default=None, repr=False)
 
     @property
     def loop_actor(self):
@@ -76,6 +79,7 @@ class OutgoingMessage:
     engineering_job_id: str = field(default="", repr=False)
     context_update_id: str = field(default="", repr=False)
     reply_footer: str = ""
+    project_recall: tuple[str, str] | None = field(default=None, repr=False)  # Query and actor for Feishu delivery checks.
 
 
 class MessageRouter:
@@ -230,6 +234,19 @@ class MessageRouter:
                 on_accepted: Callable[[], None] | None = None) -> OutgoingMessage:
         if msg.platform == "feishu-comment" or (msg.platform == "feishu" and msg.chat_id.startswith("comment:")):
             return OutgoingMessage()
+        from .deepseek_provider import LoopError
+        from .entry_permissions import entry_for
+        from .project_workspace import ENTRY_REVISION, choice_for_entry
+
+        entry = entry_for(msg) if msg.platform in {"feishu", "dingtalk"} else ""
+        rejected = ""
+        snapshot = None
+        try:
+            snapshot = choice_for_entry(self.desktop_store, entry)
+            msg = replace(msg, workspace_snapshot=snapshot)
+        except LoopError as error:
+            rejected = str(error)
+
         # Legacy backends keep their execution serialization. Deep Agents owns
         # only a conversation lock; the background engineer owns the global slot.
         legacy = self.config.agent.type.lower() != "deepagents"
@@ -250,6 +267,20 @@ class MessageRouter:
                 msg.platform, msg.is_direct, msg.chat_id, msg.sender_id, msg.sender_corp_id
             ):
                 return OutgoingMessage()
+            # Check normal sender and conversation permissions before reporting
+            # binding problems. Revocation during the queue must not redirect work.
+            if snapshot is not None and msg.queued_revision is not None and snapshot.revision != msg.queued_revision:
+                rejected = "排队期间项目绑定已变更，请核对后重新发送。"
+            if snapshot is not None and snapshot.revision >= ENTRY_REVISION:
+                try:
+                    if snapshot != choice_for_entry(self.desktop_store, entry):
+                        rejected = "排队期间项目绑定已变更，请核对后重新发送。"
+                    elif not self.agent_routing or self.config.agent.type.lower() == "deepagents" or target_session_id:
+                        rejected = "此执行方式无法使用绑定的项目，请通过 SAM 普通私聊重试。"
+                except LoopError as error:
+                    rejected = str(error)
+            if rejected:
+                return OutgoingMessage(text=rejected, status="failed", user_visible_error=True, reply_footer=SAM_FEEDBACK)
             return self._recorded_process(msg, target_session_id, on_accepted)
 
     def personal_reply_rule(self, msg):
@@ -278,7 +309,7 @@ class MessageRouter:
                 self.agent_routing.recover_reply(cid,key,msg.sender_id,message=msg)
             return OutgoingMessage()
         from .progress import report_to, emit
-        rid = self.desktop_store.start_execution(cid, key)
+        rid = self.desktop_store.start_execution(cid, key, selection=msg.workspace_snapshot)
         try:
             if on_accepted:
                 try:
@@ -367,7 +398,7 @@ class MessageRouter:
             named = bool(choice.scope) if private else (choose_agent(settings, preflight)[2] if preflight.strip() and (
                 not preflight.lstrip().startswith("/") or preflight.lstrip().startswith("/agent ")) else False)
             if named and not personal and msg.attachment_loader and msg.msg_type != "text":
-                direct = choice.item if private else routes.select_chat(settings, preflight, cid, msg.sender_id, key)[0]
+                direct = choice.item if private else routes.select_chat(settings, preflight, cid, msg.sender_id, key, snapshot=msg.workspace_snapshot)[0]
                 if direct.kind != "loop":
                     raise LoopError("此入口的图文消息请选择 SAM，或只发送文字给点名 Agent。")
             parts = msg.attachment_loader(cid) if msg.attachment_loader else msg.parts

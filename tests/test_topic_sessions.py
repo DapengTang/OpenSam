@@ -182,3 +182,20 @@ def test_restart_holds_interrupted_turn_for_review(system):
     with pytest.raises(LoopError):
         with system.executing(a, cid, key, "codex"):
             pytest.fail("uncertain work was replayed")
+
+
+def test_project_switch_scopes_topics_commands_and_excerpts(system):
+    from im_bridge.project_workspace import WorkspaceChoice
+
+    a = WorkspaceChoice(path="/example/A", revision=1)
+    b = WorkspaceChoice(path="/example/B", revision=2)
+    first, cid, key = admit(system, "项目安排", "one", workspace_snapshot=a)
+    done(system, first, cid, key, "codex", "仅 A 可见")
+    other, _, _ = admit(system, "继续", "two", workspace_snapshot=b)
+    assert other.topic_decision.notice and not other.topic_decision.evidence
+    assert "项目安排" not in system.command(other, cid, "/topic list", True)
+    scoped, _, _ = admit(system, "项目安排", "three", workspace_snapshot=b)
+    assert first.topic_decision.topic != scoped.topic_decision.topic
+    back, _, _ = admit(system, "继续", "four", workspace_snapshot=a.model_copy(update={"revision": 3}))
+    assert "仅 A 可见" in back.topic_decision.evidence
+    assert "项目安排" in system.command(back, cid, "/topic list", True)

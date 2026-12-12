@@ -293,6 +293,11 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
 
     @asynccontextmanager
     async def lifespan(app):
+        stop_memory = threading.Event()
+        if desktop_agent_routing:
+            from .work_ledger import run_worker
+            threading.Thread(target=run_worker, args=(store, stop_memory),
+                             daemon=True, name="cybersam-work-memory").start()
         try:
             if document_watch is not None and not services:
                 await run_in_threadpool(document_watch.start)
@@ -309,6 +314,7 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
                 services.open()
             yield
         finally:
+            stop_memory.set()
             if services:
                 await run_in_threadpool(services.cancel_startup)
             # Send Bridge its signal immediately while our own workers drain.
@@ -350,6 +356,12 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
     if desktop_agent_routing and config.agent.type.lower() == "codex" and config.codex.mode == "cli":
         from .desktop_agents import AgentSettings, DesktopAgents
         desktop_agents = DesktopAgents(store, config, get_router)
+        from .sam_policy import mount_sam_policy
+        from .memory_models import mount_memory_models
+        from .work_ledger import mount as mount_work_ledger
+        mount_sam_policy(app, store, desktop_agents)
+        mount_memory_models(app, store)
+        mount_work_ledger(app, store)
         from .entry_permissions import mount_entry_permissions
         mount_entry_permissions(app, desktop_agents, config_path)
         from .component_setup import mount_setup
@@ -658,6 +670,10 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         session_id = r._get_or_create_default_session_id(msg)
         store.bind(cid, session_id)
         return store.conversation(cid)
+
+    if desktop_agents is not None:
+        from .work_board import mount as mount_work_board
+        mount_work_board(app, store, desktop_agents, new_conversation)
 
     def decorate(cid, rows, platform):
         aliases = config.feishu.sender_display_names if platform == "feishu" else {}

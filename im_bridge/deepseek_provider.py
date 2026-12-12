@@ -7,6 +7,7 @@ import time
 
 import httpx
 
+from . import usage_meter
 from .deepseek_credentials import DeepSeekCredentials, LoopError
 
 FLASH = "deepseek-flash"
@@ -91,7 +92,7 @@ class DeepSeekProvider:
         payload = {"model": {FLASH: choice.profile, PRO: choice.model}.get(model, model), "messages": messages, "max_tokens": 3500,
                    "thinking": {"type": "disabled"}, **options}
         try:
-            response = httpx.post(choice.url, json=payload, follow_redirects=False,
+            response = usage_meter.post("deepseek", httpx.post, choice.url, json=payload, follow_redirects=False,
                 headers={"Authorization": "Bearer " + self.credential(choice.url)},
                 timeout=httpx.Timeout(min(90 if model == PRO else 45, remaining), connect=min(5, remaining)))
         except httpx.HTTPError:

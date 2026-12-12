@@ -14,6 +14,7 @@ struct SettingsWorkspace: View {
                     Text("设置").font(.system(size: 24, weight: .semibold)).padding(.bottom, 30)
                     if model.isCyberSAM {
                         section("服务与协作", pages: [.setup, .projectWorkspace, .externalServices, .agents, .entryAgents, .deepSeek, .documentWatch])
+                        section("当前项目", pages: [.taskBoard, .workLedger, .samPolicy, .memoryModels])
                         section("本机管理", pages: [.connection, .permissions, .service])
                     } else {
                         if model.desktopAgentRoutingAvailable { section("服务与协作", pages: [.agents, .entryAgents]) }
@@ -47,6 +48,10 @@ struct SettingsWorkspace: View {
                         VStack(alignment: .leading, spacing: 28) {
                             switch navigation.page {
                             case .appearance: AppearanceView(embedded: true)
+                            case .taskBoard: TaskBoardView().id(model.connectionGeneration)
+                            case .workLedger: WorkLedgerView().id(model.connectionGeneration)
+                            case .samPolicy: SAMPolicyView().id(model.connectionGeneration)
+                            case .memoryModels: MemoryModelsView().id(model.connectionGeneration)
                             case .projectWorkspace: ProjectWorkspaceView()
                             case .setup: ComponentSetupView(initialSlot: navigation.setupSlot).id(model.connectionGeneration)
                             case .connection: ConnectionView(embedded: true)

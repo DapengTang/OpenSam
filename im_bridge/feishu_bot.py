@@ -256,8 +256,11 @@ class FeishuBot:
             return
 
         reaction = self.config.acknowledge_reaction
+        revision = None
         if not is_group and isinstance(store, DesktopStore):
             from .listener_controls import read_rule
+            from .project_workspace import queued_revision
+            revision = queued_revision(store, "feishu_dm")
             with store.connect() as db:
                 rule = read_rule(db, "direct")
             if not rule.enabled:
@@ -347,7 +350,11 @@ class FeishuBot:
             is_direct=not is_group,
             attachment_loader=loader, attachment_error=error,
             chat_title=chat_title,
+            queued_revision=revision,
         )
+        if isinstance(store, DesktopStore) and not is_group and "项目记忆" in text:
+            from .work_language import capture
+            capture(store, incoming)
         logger.info(
             "Feishu message received: text_chars=%d files=%d",
             len(text), len(local_files),
@@ -356,6 +363,12 @@ class FeishuBot:
         from .reception_dispatcher import dispatch_reply
         def deliver(response):
             try:
+                if isinstance(response, OutgoingMessage) and response.project_recall:
+                    from .work_ledger import recall_still_allowed
+                    if not recall_still_allowed(self.router.agent_routing, incoming, response):
+                        if health:
+                            health.activity("feishu", result="授权或项目已变化，已停止投递")
+                        return
                 self._send_reply(message_id, chat_id, response)
             except Exception:
                 if health:

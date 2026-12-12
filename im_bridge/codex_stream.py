@@ -11,6 +11,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable
 
+from . import usage_meter
 from .channel_status import process_started
 from .progress import codex_event, emit
 
@@ -204,13 +205,14 @@ def _reap_completed_process(process, control=None):
 
 
 def run_codex(cmd, *, cwd, env, timeout, observer: CodexObserver | None = None,
-              reply_progress: CodexReplyProgress | None = None):
+              reply_progress: CodexReplyProgress | None = None, stdin=subprocess.DEVNULL):
     """Return a CompletedProcess compatible result containing only public reply events."""
     control = observer.control if observer is not None else None
     if control is not None and control.stopped:
         raise CodexStopped("Codex startup stopped before process creation")
     own_group = control is not None or reply_progress is not None
-    process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    finish_usage = usage_meter.begin("codex")
+    process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=stdin,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=own_group)
     if own_group:
@@ -262,6 +264,8 @@ def run_codex(cmd, *, cwd, env, timeout, observer: CodexObserver | None = None,
             turn_failed = True
         if event.get("type") == "turn.completed":
             turn_completed = True
+        if finish_usage and (turn_completed or turn_failed):
+            finish_usage(event.get("usage"))
         if reply_progress is not None:
             reply_progress.observe(event)
         codex_event(event)

@@ -294,6 +294,7 @@ struct Entry: Codable, Equatable {
     var name = ""
     var corp_id: String? = nil
     var corp_name: String? = nil
+    var task_owner: String? = nil
 }
 struct Policy: Codable, Equatable {
     var group_mode = "allowlist"

@@ -17,3 +17,4 @@ cryptography>=42  # decrypt owner-authorized personal WeChat image messages
 pyobjc-framework-Security>=11.0; sys_platform == "darwin"  # CyberSAM local Keychain credentials
 
 tomli>=2; python_version < "3.11"  # Codex provider configuration
+mcp>=1.27,<2  # opt-in local project tools

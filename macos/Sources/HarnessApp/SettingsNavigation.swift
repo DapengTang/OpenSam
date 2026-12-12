@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case chat, appearance, permissions, connection, projectWorkspace, setup, agents, entryAgents, deepSeek, externalServices, documentWatch, service, detail
+    case chat, appearance, permissions, connection, projectWorkspace, samPolicy, memoryModels, workLedger, taskBoard, setup, agents, entryAgents, deepSeek, externalServices, documentWatch, service, detail
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "外观"
         case .permissions: return "聊天权限"
         case .connection: return "连接设置"
+        case .samPolicy: return "SAM 智能路由"
+        case .memoryModels: return "记忆模型与路由"
+        case .workLedger: return "记忆与执行记录"
+        case .taskBoard: return "需求与任务"
         case .projectWorkspace: return "项目工作区"
         case .setup: return "配置引导"
         case .agents: return "Agent"
@@ -27,6 +31,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "circle.lefthalf.filled"
         case .permissions: return "slider.horizontal.3"
         case .connection: return "link"
+        case .samPolicy: return "arrow.triangle.branch"
+        case .memoryModels: return "cpu"
+        case .workLedger: return "books.vertical"
+        case .taskBoard: return "list.bullet.rectangle"
         case .projectWorkspace: return "folder"
         case .setup: return "puzzlepiece"
         case .agents: return "person.2"

@@ -283,7 +283,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(bot.accept(event))
         policy = self.store.policy('dingtalk'); policy['group_mode'] = 'deny'
         self.store.save_policy('dingtalk', policy)
-        bot._process(bot._pending.get_nowait())
+        bot._process(*bot._pending.get_nowait())
         self.agent.execute.assert_not_called()
 
 

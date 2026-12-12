@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from . import usage_meter
 from .agent_base import AgentClient, AgentResult, SessionContext
 from .config_loader import AgentHTTPConfig
 
@@ -85,9 +86,9 @@ class HTTPAgentClient(AgentClient):
         try:
             if self.config.model == "archatlas-memory":
                 with httpx.Client(trust_env=False, follow_redirects=False) as client:
-                    resp = client.post(url, json=body, headers=headers, timeout=self.config.timeout)
+                    resp = usage_meter.post("http", client.post, url, json=body, headers=headers, timeout=self.config.timeout)
             else:
-                resp = httpx.post(url, json=body, headers=headers, timeout=self.config.timeout)
+                resp = usage_meter.post("http", httpx.post, url, json=body, headers=headers, timeout=self.config.timeout)
             resp.raise_for_status()
 
             if history is not None and self.config.request_format == "openai":

@@ -28,6 +28,14 @@ def digest(*items):
     return hashlib.sha256(json.dumps(items, ensure_ascii=False).encode()).hexdigest()
 
 
+def project_key(msg, key):
+    """Namespace conversations without changing sender, chat, or delivery IDs."""
+    snapshot = msg.workspace_snapshot
+    if snapshot and snapshot.path:
+        return digest("project-v1", snapshot.path, key)
+    return key
+
+
 def terms(text):
     return set(re.findall(r"[a-z0-9]{2,}", text.lower())) | {
         part[i : i + 2]
@@ -109,8 +117,12 @@ class TopicSessions:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
+    @staticmethod
+    def audience(msg, cid):
+        return project_key(msg, msg.topic_audience or cid)
+
     def resolve(self, msg, cid, source, text, quote, classifier, agents=()):
-        audience = msg.topic_audience or cid
+        audience = self.audience(msg, cid)
         lane = msg.topic_lane or cid
         actor = msg.sender_id
         prompt = PREFIX.sub("", text).strip()
@@ -328,7 +340,7 @@ class TopicSessions:
         with self.store.connect() as db:
             db.execute(
                 "INSERT OR IGNORE INTO topic_excerpts(id,owner,document,excerpt,source) VALUES(?,?,?,?,?)",
-                (secrets.token_hex(8), msg.sender_id, match[1], match[2], source),
+                (secrets.token_hex(8), project_key(msg, msg.sender_id), match[1], match[2], source),
             )
             key = db.execute(
                 "SELECT id FROM topic_excerpts WHERE source=?", (source,)
@@ -346,7 +358,7 @@ class TopicSessions:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT * FROM topic_excerpts WHERE id=? AND owner=? AND document=?",
-                (code[1], msg.sender_id, document),
+                (code[1], project_key(msg, msg.sender_id), document),
             ).fetchone()
             if not owner or not row or row["used_by"] not in ("", source):
                 raise LoopError("此原句未获准用于当前作者、文档或回合。")
@@ -377,7 +389,7 @@ class TopicSessions:
         d = msg.topic_decision
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            audience = msg.topic_audience or cid
+            audience = self.audience(msg, cid)
             epoch = db.execute(
                 "SELECT epoch FROM topic_epochs WHERE audience=? AND topic=?",
                 (audience, d.topic),
@@ -479,7 +491,7 @@ class TopicSessions:
 
     def command(self, msg, cid, text, owner, agents=()):
         """Control only bindings inside this authenticated audience. Never replay work."""
-        audience = msg.topic_audience or cid
+        audience = self.audience(msg, cid)
         command = text.split(maxsplit=2)
         op = command[1] if len(command) > 1 else "list"
         with self.store.connect() as db:
@@ -592,7 +604,7 @@ class TopicSessions:
                 "INSERT OR IGNORE INTO topic_turns VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     source,
-                    msg.topic_audience or cid,
+                    self.audience(msg, cid),
                     msg.topic_lane or cid,
                     decision.topic,
                     decision.title,
@@ -604,5 +616,5 @@ class TopicSessions:
             )
             db.execute(
                 "DELETE FROM topic_choices WHERE audience=? AND lane=? AND actor=?",
-                (msg.topic_audience or cid, msg.topic_lane or cid, msg.sender_id),
+                (self.audience(msg, cid), msg.topic_lane or cid, msg.sender_id),
             )

@@ -190,11 +190,13 @@ class DesktopAgents:
 
     def codex_driver(self, item):
         base = self.config.codex
-        if not item.program and not item.directory:
+        if not item.program and not item.directory and not base.cli_env.get("CODEX_HOME"):
             return base
         env = dict(base.cli_env)
         if item.directory:
-            env["CODEX_HOME"] = item.directory
+            env.update(CODEX_HOME=item.directory, CODEX_SQLITE_HOME=item.directory)
+        elif env.get("CODEX_HOME"):
+            env.setdefault("CODEX_SQLITE_HOME", env["CODEX_HOME"])
         return replace(base, cli_command=item.program or base.cli_command, cli_env=env)
 
     def http_config(self, item, *, load_secret=True):
@@ -260,32 +262,37 @@ class DesktopAgents:
                 return agent
         raise HTTPException(409, "人工智能专业问题需要 Codex。请检查 Codex 是否已启用、CLI 是否可用及入口授权。")
 
-    def previous_exchange(self, cid, actor, key):
+    def previous_exchange(self, cid, actor, key, snapshot=None):
         # Only the previous exchange from this speaker may resolve an elliptical question.
         with self.store.connect() as db:
+            from .project_workspace import history_filter, read_choice
+            db.execute("BEGIN")
+            eligible, scope_args = history_filter(db, snapshot or read_choice(db))
             current = db.execute("SELECT actor,task,decision FROM sam_task_routes WHERE source=? AND cid=?",
                                  (key,cid)).fetchone() if self.loop else None
             filter_task, params = "", [cid, current["actor"] if current else actor, key]
             if current:
                 filter_task = """AND EXISTS (SELECT 1 FROM sam_task_routes r WHERE r.source=u.message_key
+                    AND COALESCE((SELECT scope FROM sam_task_route_projects WHERE source=r.source),'')
+                        =COALESCE((SELECT scope FROM sam_task_route_projects WHERE source=?),'')
                     AND r.task=? AND json_extract(r.decision,'$.revision')=?
                     AND COALESCE(json_extract(r.decision,'$.generation'),0)=?)"""
                 selection = json.loads(current["decision"])
-                params.extend([current["task"],selection["revision"],selection.get("generation",0)])
+                params.extend([key,current["task"],selection["revision"],selection.get("generation",0)])
             row = db.execute(f"""SELECT u.text AS question, a.text AS answer, a.sender_id AS responder
                 FROM chat_messages u LEFT JOIN chat_messages a ON a.message_key=u.message_key||':reply'
                 WHERE u.conversation_id=? AND u.sender_id=? AND u.role='user'
                     AND u.id<COALESCE((SELECT id FROM chat_messages WHERE message_key=?),9223372036854775807)
-                    {filter_task} ORDER BY u.id DESC LIMIT 1""", params).fetchone()
+                    {filter_task} AND {eligible} ORDER BY u.id DESC LIMIT 1""", (*params,*scope_args)).fetchone()
         return dict(row) if row else {}
 
-    def knowledge_route(self, settings, prompt, cid, actor, key, parts, storage, *, topic=None):
+    def knowledge_route(self, settings, prompt, cid, actor, key, parts, storage, snapshot=None, *, topic=None):
         with self.store.connect() as db:
             pending = self.loop.state.questions(db, (cid, actor)) if self.loop else []
         aside = ai_knowledge.separate_question(prompt, pending) or NEW_TOPIC.search(prompt)
         if CANCEL.fullmatch(prompt.strip()) or (pending and pending[-1]["target"] and not aside):
             return None
-        previous = self.previous_exchange(cid, actor, key) if not (aside or topic) else {}
+        previous = self.previous_exchange(cid, actor, key, snapshot) if not (aside or topic) else {}
         last_ai = (previous.get("responder") or "").endswith(":ai-knowledge")
         waiting = last_ai and (previous.get("answer") or "").rstrip().endswith(("？", "?"))
         if not waiting and not ai_knowledge.FOLLOW.search(prompt):
@@ -389,11 +396,11 @@ class DesktopAgents:
             raise LoopError(answer)
         return answer
 
-    def select_chat(self, settings, text, cid, actor, key, parts=(), storage=None, *, topic=None):
+    def select_chat(self, settings, text, cid, actor, key, parts=(), storage=None, snapshot=None, *, topic=None):
         item, prompt, explicit = choose_agent(settings, text)
         self.permissions.check(item.id)
         if not explicit and (self.loop or item.kind != "codex" or parts):
-            selection = self.knowledge_route(settings, prompt, cid, actor, key, parts, storage, topic=topic)
+            selection = self.knowledge_route(settings, prompt, cid, actor, key, parts, storage, snapshot, topic=topic)
             if selection is not None:
                 codex, previous = selection
                 return codex, prompt, False, "", previous
@@ -476,19 +483,19 @@ class DesktopAgents:
             raise HTTPException(502, "Agent 未返回可展示的文本。")
         return result.text.strip()
 
-    def send(self, cid, original_session, text, key, parts=None, storage=None, *, bound_session=""):
-        entry = "desktop"
+    def send(self, cid, original_session, text, key, parts=None, storage=None, *, bound_session="", entry="desktop", assignment=None):
         with self.permissions.using(entry):
             if not self.loop:
                 with self.permissions.request(entry, text, self) as body:
                     return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session,
-                                      routing_text=body)
-            return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session)
+                                      routing_text=body, assignment=assignment)
+            return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session, assignment=assignment)
 
-    def _send(self, cid, original_session, text, key, parts, storage, *, bound_session, routing_text=None):
+    def _send(self, cid, original_session, text, key, parts, storage, *, bound_session, routing_text=None, assignment=None):
         with self.store.path.with_suffix(".execution.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shared = assignment and assignment[0].kind == "codex"
+                fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise HTTPException(409, "已有消息正在处理，请稍后重试。") from None
             message_key = f"{cid}:{key}"
@@ -507,9 +514,12 @@ class DesktopAgents:
             msg = IncomingMessage("desktop", text, "image" if parts else "text", cid, "local-owner",
                                   sender_name="我（本机）", is_direct=True, platform_msg_id=key,
                                   history_conversation_id=cid, parts=parts or [])
+            msg.workspace_snapshot = workspace_choice(self.store)
+            if assignment and msg.workspace_snapshot != assignment[1]:
+                raise HTTPException(409, "项目已经切换，已停止派单。")
             if self.loop:
                 try:
-                    plan = self.loop.route(msg,cid,message_key,storage=storage,target_session=bound_session)
+                    plan = self.loop.route(msg,cid,message_key,storage=storage,target_session=bound_session,board_assignment=bool(assignment))
                 except (HTTPException,LoopError) as error:
                     # Desktop preflight precedes admission. A rejected draft may reuse its client key.
                     with self.store.connect() as db:
@@ -527,12 +537,14 @@ class DesktopAgents:
                     raise HTTPException(409, f"{item.name}：{reason}")
                 if parts and knowledge is None:
                     raise HTTPException(422, "本机图文消息请选择 SAM。")
+            if assignment and (item != assignment[0] or (self.loop and plan.mode != "chat")):
+                raise HTTPException(409, "执行者或请求类型已变化，已停止派单。")
             _, _, fresh = self.store.receive(msg)
             if not fresh:
                 return
             if self.loop and msg.topic_decision:
                 fcntl.flock(lock,fcntl.LOCK_UN)
-            rid = self.store.start_execution(cid, message_key)
+            rid = self.store.start_execution(cid, message_key, selection=msg.workspace_snapshot)
             reply = OutgoingMessage(text=f"{item.name} 未能完成回复，请检查连接、登录或模型配置后重试。", status="failed",
                                     reply_footer=SAM_FEEDBACK if self.loop else "")
             sender, sender_name = "agent:" + item.id, item.name
@@ -557,8 +569,12 @@ class DesktopAgents:
                 reply = OutgoingMessage(text=str(error), status="failed", user_visible_error=True,
                                         reply_footer=SAM_FEEDBACK if self.loop else "")
             finally:
-                self.store.reply(cid, message_key, reply, reply.status, sender_id=sender, sender_name=sender_name)
-                self.store.finish_execution(rid, "failed" if reply.status == "failed" else "completed")
+                with self.store.connect() as db:
+                    self.store.reply(cid, message_key, reply, reply.status, sender_id=sender, sender_name=sender_name, db=db)
+                    self.store.finish_execution(rid, "failed" if reply.status == "failed" else "completed", db=db)
+                    if assignment:
+                        from .work_costs import capture
+                        capture(db, message_key)
 
     def execute(self, item, msg, cid, key, prompt, original_session="", storage=None, *, pinned="", authorization_text=None):
         self.permissions.check(item.id)
@@ -589,7 +605,14 @@ class DesktopAgents:
         if managed:
             memory = memory or ProjectMemory(self.config,self.store)
             memory.managed(item)
-        workspace = workspace_choice(self.store, for_execution=item.kind == "codex" or bool(item.native))
+        workspace = msg.workspace_snapshot or workspace_choice(self.store)
+        if workspace.path and (item.kind == "codex" or item.native or managed):
+            from .project_workspace import canonical_directory
+            try:
+                if canonical_directory(workspace.path) != workspace.path:
+                    raise ValueError
+            except ValueError:
+                raise LoopError("项目目录已移动，请重新选择。") from None
         driver = self.codex_driver(item) if item.kind == "codex" else self.config.codex
         if workspace.path and item.kind == "codex":
             driver = replace(driver, cli_working_dir=workspace.path, project_workspace=workspace.path)
@@ -604,7 +627,7 @@ class DesktopAgents:
             suffix += ":client:" + fingerprint(item.native, item.program, item.directory, item.profile, item.model)
             original_session = ""
         if workspace.revision:
-            suffix += ":workspace:" + fingerprint(workspace.path, workspace.revision)
+            suffix += ":workspace:" + fingerprint(workspace.path)
         if msg.topic_decision:
             instance = fingerprint(instance, msg.topic_decision.topic, msg.topic_decision.epoch)
             suffix += ":topic:" + instance
@@ -654,7 +677,7 @@ class DesktopAgents:
             if scoped:
                 context.task_id,context.project_id = selected.task,selected.project
             if managed:
-                authority = selected or memory.inbox(cid,msg.sender_id)
+                authority = selected or memory.inbox(cid,msg.task_scope_actor or msg.sender_id)
                 context.memory_envelope = (private_envelope(authority,key,instance if reuse else key,msg.shared_view.get("versions",[0,0]))
                                            if scoped or reuse else memory.ephemeral())
             if item.native:
@@ -699,7 +722,13 @@ class DesktopAgents:
     def recover_reply(self, cid, key, actor, *, message=None):
         if not self.loop:
             return
-        selection = self.loop.tasks.lookup(cid,actor,key)
+        from .project_workspace import execution_choice, read_scope
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            snapshot = execution_choice(db, key)
+            if snapshot.path and not all(read_scope(db, snapshot.path)):
+                return
+        selection = self.loop.tasks.lookup(cid,actor,key,snapshot)
         if selection and selection.task:
             if message and selection.text.startswith("记到项目") and verified_owner(self.config,message):
                 with self.store.connect() as db:
@@ -713,6 +742,8 @@ class DesktopAgents:
             if selection.revision != json.dumps(self.loop.memory.read(selection)["epochs"],separators=(",",":")):
                 return
             actor = selection.actor(actor)
+        if snapshot.path:
+            actor += ":project:" + hashlib.sha256(snapshot.path.encode()).hexdigest()
         # The model transaction can survive a crash before the chat projection is written.
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")

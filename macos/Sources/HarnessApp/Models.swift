@@ -207,17 +207,68 @@ final class DesktopModel: ObservableObject {
         Task { await connect() }
     }
 
-    func finishForQuit() async {
-        let process = server
+    @Published private(set) var restartingControl = false
+    @Published private(set) var restartResult: FeedbackMessage?
+
+    func restartControl() async {
+        guard connected, !restartingControl, !controlling, !hasActiveWork else { return }
+        restartingControl = true
+        defer { restartingControl = false }
+        restartResult = FeedbackMessage("正在检查任务、项目绑定和记忆…", .neutral)
+        let before: RestartCheck
+        do {
+            before = try await request("/restart-check/prepare", method: "POST", timeout: 10)
+        } catch {
+            restartResult = FeedbackMessage((error as? APIError)?.message ?? "重启前检查未完成，服务未停止。", .failure)
+            return
+        }
+        guard !hasActiveWork, !Task.isCancelled else {
+            restartResult = FeedbackMessage("有新任务，已取消重启。", .neutral)
+            return
+        }
+        restartResult = FeedbackMessage("正在重新连接本机服务…", .neutral)
+        guard await finishForQuit() else {
+            restartResult = FeedbackMessage("旧服务尚未退出，请稍后在连接设置中重新启动。", .failure)
+            return
+        }
+        await connect()
+        guard connected else {
+            restartResult = FeedbackMessage(error ?? "请在连接设置中检查服务端口。", .failure)
+            return
+        }
+        do {
+            let after: RestartCheck = try await request("/restart-check")
+            let changes = after.differences(from: before)
+            restartResult = changes.isEmpty
+                ? FeedbackMessage("已重连，项目、入口绑定和记录数量与重启前一致。", .success)
+                : FeedbackMessage(changes.joined(separator: "，") + "。请核对后再继续。", .failure)
+        } catch {
+            restartResult = FeedbackMessage("已重连，未能核对记录数量。请重新检查。", .failure)
+        }
+    }
+
+    private var stoppingServer: Process?
+
+    @discardableResult func finishForQuit() async -> Bool {
+        let process = server ?? stoppingServer
+        stoppingServer = process
         shutdown()
         let deadline = ProcessInfo.processInfo.systemUptime + 85
         while process?.isRunning == true && ProcessInfo.processInfo.systemUptime < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        guard process?.isRunning != true else { return false }
+        stoppingServer = nil
+        return true
     }
 
     func connect() async {
         guard !connecting && !connected else { return }
+        guard stoppingServer?.isRunning != true else {
+            error = "上一次控制服务还在退出。请稍后重试，避免重复启动。"
+            return
+        }
+        stoppingServer = nil
         guard FileManager.default.fileExists(atPath: workspace + "/im_bridge/desktop_server.py") else {
             error = "请选择包含 im_bridge 的项目目录。"; return
         }
