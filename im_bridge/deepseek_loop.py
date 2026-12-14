@@ -262,6 +262,12 @@ class AgentLoop:
                 raise HTTPException(409, reason)
             target_session = session.session_id
         private = private_entry(self.routes.config, msg) and not reply_as
+        if (not reply_as and not directed and not target_session and not board_assignment
+                and msg.msg_type == "text" and not msg.local_files and not msg.attachment_error
+                and all(part["type"] == "text" for part in msg.parts)):
+            plan = sam_policy.business_plan(self, settings, msg, cid, body, private)
+            if plan:
+                return plan
         task_agent = None
         policy_stamp, policy_reason = None, ""
         if private:
@@ -389,7 +395,10 @@ class AgentLoop:
 
         item = plan.item
         if plan.routing_snapshot:
-            if msg.platform == "dingtalk" and not sam_policy.is_ding_owner(self.routes.store, msg):
+            if plan.entry in sam_policy.business.GROUPS:
+                if msg.is_direct or not self.routes.store.allows(msg.platform, False, msg.chat_id, msg.sender_id, msg.sender_corp_id):
+                    raise LoopError("群聊权限已变化，本轮未派单。")
+            elif msg.platform == "dingtalk" and not sam_policy.is_ding_owner(self.routes.store, msg):
                 raise LoopError("钉钉任务本人权限已变化，本轮未派单。")
             sam_policy.recheck(self.routes, plan.routing_snapshot, item, msg.workspace_snapshot)
             emit("sam-routing", "status", item.name, plan.routing_reason)
@@ -446,7 +455,7 @@ class AgentLoop:
                 reply.reply_footer = SAM_FEEDBACK if reply.status == "failed" else SAM_REPLY
             return reply, sender + ":codex", name
         reply, sender = self.routes.execute(item, msg, cid, source, plan.prompt,
-                                            plan.session or original_session, storage, pinned=plan.pinned)
+                                            plan.session or original_session, storage, pinned=plan.pinned, sam_only=plan.sam_only)
         if item.kind == "loop" and (author := self.state.handoff_author(source)):
             sender, name = author
         return reply, sender, name
@@ -466,7 +475,7 @@ class AgentLoop:
             raise LoopError("DeepSeek 未返回可展示的只读答复。")
         return answer.strip()
 
-    def answer(self, msg, cid, source, prompt, parts=(), storage=None, *, reply_as="", pinned="", original_session=""):
+    def answer(self, msg, cid, source, prompt, parts=(), storage=None, *, reply_as="", pinned="", original_session="", sam_only=False):
         if not msg.sender_id:
             raise LoopError("无法确认发送人，本轮未开始。")
         if len(prompt) > 50000:
@@ -522,7 +531,7 @@ class AgentLoop:
             if (current_choice.scope or NEW_TOPIC.search(prompt) or SEPARATE_QUESTION.search(prompt)
                     or ai_knowledge.separate_question(prompt, pending)):
                 pending = [{**row, "target": "", "private_choice": False} for row in pending]
-        intake = TaskIntake(self.routes, pending, prompt, pinned, explicit_only=private, needs_session=(
+        intake = TaskIntake(self.routes, pending, prompt, pinned, explicit_only=private or sam_only, needs_session=(
             msg.platform != "desktop" and self.routes.config.session.enabled
             and self.routes.config.session.multi_agent_mode and not original_session and not msg.task_selection))
         messages[0]["content"] += "\n" + INTAKE_SYSTEM

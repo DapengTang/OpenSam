@@ -41,6 +41,7 @@ class LoopRoute:
     task_agent: str | None = None  # None leaves the task delegation alone, empty clears it.
     routing_snapshot: tuple[str, int, int, int] | None = None
     routing_reason: str = ""
+    sam_only: bool = False
     project_query: str = ""
     entry: str = ""
     model_choice: tuple[str, str] | None = None

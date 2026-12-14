@@ -576,13 +576,13 @@ class DesktopAgents:
                         from .work_costs import capture
                         capture(db, message_key)
 
-    def execute(self, item, msg, cid, key, prompt, original_session="", storage=None, *, pinned="", authorization_text=None):
+    def execute(self, item, msg, cid, key, prompt, original_session="", storage=None, *, pinned="", authorization_text=None, sam_only=False):
         self.permissions.check(item.id)
         if item.kind != "loop":
             self.permissions.check_model(item.id, item.model)
         if item.kind == "loop":
             try:
-                answer = self.loop.answer(msg, cid, key, prompt, msg.parts, storage, pinned=pinned, original_session=original_session)
+                answer = self.loop.answer(msg, cid, key, prompt, msg.parts, storage, pinned=pinned, original_session=original_session, sam_only=sam_only)
                 return OutgoingMessage(text=answer, reply_footer=self.store.reply_footer(key)), "agent:" + item.id
             except LoopError as error:
                 return OutgoingMessage(text=str(error), status="failed", user_visible_error=True,

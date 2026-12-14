@@ -9,6 +9,8 @@ private struct RouteRule: Codable, Identifiable {
 
 private struct SAMPolicy: Codable {
     var enabled = false
+    var business_routing = false
+    var group_routing = false
     var default_agent = ""
     var agents: [String] = []
     var fallback_agents: [String] = []
@@ -82,9 +84,17 @@ struct SAMPolicyView: View {
 
     @ViewBuilder private func editor(_ snapshot: RoutingSettings) -> some View {
         Label(model.projectWorkspace?.path ?? "当前工作空间", systemImage: "folder").foregroundStyle(.secondary)
-        Toggle("允许 SAM 自动指派私聊任务", isOn: $draft.policy.enabled)
-        Text("同一工作空间的子项目共用设置。仅在桌面、已核验的本人飞书或钉钉私聊中，SAM 可将本轮文本交给下方勾选的执行者。明确点名和已有指派优先，入口权限仍然生效。")
+        Toggle("允许 SAM 自动指派任务", isOn: $draft.policy.enabled)
+        Text("适用于桌面与已核验的本人私聊。明确点名和已有指派优先，入口权限仍然生效。")
             .font(.callout).foregroundStyle(.secondary)
+        Toggle("按业务问题分派", isOn: $draft.policy.business_routing)
+        if draft.policy.business_routing {
+            Text("生产故障排查交给 Codex。测试排查、环境和项目咨询交给 DeepSeek Harness。缺少环境或关键信息时由 SAM 先追问。请勾选这两个执行者。")
+                .font(.callout).foregroundStyle(.secondary)
+            Toggle("同时用于已准入的钉钉和飞书群聊", isOn: $draft.policy.group_routing)
+            Text("仅处理交给 SAM 的文字消息。群内代本人回复保持原设置。业务分派不使用关键词、默认或备用执行者。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         if snapshot.changed {
             FeedbackLabel("Agent 配置有变更。请核对名单并保存后再使用自动指派。", .failure)
         }
@@ -105,49 +115,57 @@ struct SAMPolicyView: View {
             }
         }
         Text("取消勾选会一并清除对应的默认选择、备用顺序与关键词规则，保存后生效。").font(.caption).foregroundStyle(.secondary)
-        Picker("工作空间默认执行者与账号", selection: $draft.policy.default_agent) {
-            Text("沿用入口默认").tag("")
-            ForEach(snapshot.options.filter { draft.policy.agents.contains($0.id) }) { item in
-                Text("\(item.name) · \(item.id)").tag(item.id)
+        if draft.policy.business_routing {
+            Picker("其他消息的意图判断", selection: $draft.policy.model) {
+                Text("仅使用本机规则").tag("")
+                Text("DeepSeek Flash").tag("deepseek-flash")
+                Text("DeepSeek Pro").tag("deepseek-v4-pro")
             }
-        }
-        Text("从已勾选的 Agent 中选用其绑定账号。开启自动指派后，关键词未命中时使用该选项。启用模型判断时将作为模型偏好。「入口与 Agent」单独设置的默认回复者优先。")
-            .font(.caption).foregroundStyle(.secondary)
-        Divider()
-        HStack {
-            Text("按顺序匹配首条关键词").font(.headline)
-            Spacer()
-            Button("添加规则") {
-                if let agent = draft.policy.agents.first { draft.policy.rules.append(RouteRule(target: agent)) }
-            }.disabled(draft.policy.agents.isEmpty || draft.policy.rules.count >= 32)
-        }
-        ForEach($draft.policy.rules) { $rule in
+        } else {
+            Picker("工作空间默认执行者与账号", selection: $draft.policy.default_agent) {
+                Text("沿用入口默认").tag("")
+                ForEach(snapshot.options.filter { draft.policy.agents.contains($0.id) }) { item in
+                    Text("\(item.name) · \(item.id)").tag(item.id)
+                }
+            }
+            Text("从已勾选的 Agent 中选用其绑定账号。开启自动指派后，关键词未命中时使用该选项。启用模型判断时将作为模型偏好。「入口与 Agent」单独设置的默认回复者优先。")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
             HStack {
-                TextField("例如 代码审查", text: $rule.keyword)
-                Picker("指派给", selection: $rule.target) {
-                    ForEach(snapshot.options.filter { draft.policy.agents.contains($0.id) }) { item in
-                        Text(item.name).tag(item.id)
+                Text("按顺序匹配首条关键词").font(.headline)
+                Spacer()
+                Button("添加规则") {
+                    if let agent = draft.policy.agents.first { draft.policy.rules.append(RouteRule(target: agent)) }
+                }.disabled(draft.policy.agents.isEmpty || draft.policy.rules.count >= 32)
+            }
+            ForEach($draft.policy.rules) { $rule in
+                HStack {
+                    TextField("例如 代码审查", text: $rule.keyword)
+                    Picker("指派给", selection: $rule.target) {
+                        ForEach(snapshot.options.filter { draft.policy.agents.contains($0.id) }) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    }
+                    Button("删除") {
+                        let id = rule.id
+                        draft.policy.rules.removeAll { $0.id == id }
                     }
                 }
-                Button("删除") {
-                    let id = rule.id
-                    draft.policy.rules.removeAll { $0.id == id }
-                }
             }
+            Picker("没有命中规则时", selection: $draft.policy.model) {
+                Text("使用默认执行者").tag("")
+                Text("DeepSeek Flash 判断").tag("deepseek-flash")
+                Text("DeepSeek Pro 判断").tag("deepseek-v4-pro")
+            }
+            if !draft.policy.model.isEmpty {
+                Text("用自己的话说明何时交给哪个 Agent。判断模型会收到本轮文本和候选职责，沿用 SAM 的 API 配置。")
+                    .font(.callout).foregroundStyle(.secondary)
+                TextEditor(text: $draft.policy.instructions).frame(minHeight: 90)
+                    .accessibilityLabel("智能路由偏好")
+            }
+            Divider()
+            fallbackEditor(snapshot)
         }
-        Picker("没有命中规则时", selection: $draft.policy.model) {
-            Text("使用默认执行者").tag("")
-            Text("DeepSeek Flash 判断").tag("deepseek-flash")
-            Text("DeepSeek Pro 判断").tag("deepseek-v4-pro")
-        }
-        if !draft.policy.model.isEmpty {
-            Text("用自己的话说明何时交给哪个 Agent。判断模型会收到本轮文本和候选职责，沿用 SAM 的 API 配置。")
-                .font(.callout).foregroundStyle(.secondary)
-            TextEditor(text: $draft.policy.instructions).frame(minHeight: 90)
-                .accessibilityLabel("智能路由偏好")
-        }
-        Divider()
-        fallbackEditor(snapshot)
         Divider()
         Text("试一条新消息").font(.headline)
         Text("模拟当前草稿，忽略历史指派。模型判断会调用 API 并可能计费，模拟不会把任务交给下游。")
@@ -157,6 +175,8 @@ struct SAMPolicyView: View {
                 Text("桌面").tag("desktop")
                 Text("钉钉私聊").tag("dingtalk_dm")
                 Text("本人飞书私聊").tag("feishu_dm")
+                Text("钉钉群聊").tag("dingtalk_group")
+                Text("飞书群聊").tag("feishu_group")
             }.fixedSize()
             TextField("输入测试需求", text: $example)
             Button("模拟路由") { Task { await update("POST") } }.disabled(example.isEmpty)

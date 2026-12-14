@@ -1,4 +1,4 @@
-"""Per-workspace opt-in routing for new private text requests directed to SAM."""
+"""Per-workspace opt-in routing for new text requests directed to SAM."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import business_routing as business
 from .deepseek_provider import LoopError
 from .loop_intake import CANCEL, HOLD, needs_direct_triage
 from .output_guard import contains_private_output
@@ -39,6 +40,8 @@ class Rule(PolicyInput):
 
 class Policy(PolicyInput):
     enabled: bool = False
+    business_routing: bool = False
+    group_routing: bool = False
     default_agent: str = Field(default="", max_length=64)
     agents: list[str] = Field(default_factory=list, max_length=24)
     fallback_agents: list[str] = Field(default_factory=list, max_length=24)
@@ -55,7 +58,7 @@ class Edit(PolicyInput):
 
 
 class Simulation(Edit):
-    entry: Literal["desktop", "dingtalk_dm", "feishu_dm"]
+    entry: Literal["desktop", "dingtalk_dm", "feishu_dm", "dingtalk_group", "feishu_group"]
     text: str = Field(min_length=1, max_length=50000)
 
 
@@ -67,6 +70,7 @@ class Decision:
 
 def install(store):
     with store.connect() as db:
+        business.install(db)
         db.execute("""CREATE TABLE IF NOT EXISTS sam_workspace_routing(
             workspace TEXT PRIMARY KEY, revision INTEGER NOT NULL,
             registry INTEGER NOT NULL, body TEXT NOT NULL)""")
@@ -95,7 +99,9 @@ def check_edit(edit, routes):
         raise HTTPException(422, "请先勾选规则指定的执行者。")
     if len({r.keyword.casefold() for r in p.rules}) != len(p.rules):
         raise HTTPException(422, "存在重复关键词，请保留优先的一条。")
-    if p.enabled and not (p.rules or p.model or p.default_agent):
+    if p.enabled and p.business_routing and not {business.CODEX, business.HARNESS} <= ids:
+        raise HTTPException(422, "业务分派需要同时勾选 Codex 和 DeepSeek Harness。")
+    if p.enabled and not (p.business_routing or p.rules or p.model or p.default_agent):
         raise HTTPException(422, "请选择空间默认执行者、添加关键词规则或启用模型判断。")
     if sensitive(p.model_dump_json()):
         raise HTTPException(422, "规则中可能包含凭据，请移除密钥或私有配置。")
@@ -156,15 +162,27 @@ def preferred(routes, target, reason, policy, permitted, issues):
     raise LoopError(f"{primary.name} 在派单前不可用（{issue}），{detail}。本轮未派单，请检查连接或直接点名。")
 
 
+def protected(prompt):
+    masked = QUOTES.sub(" ", prompt).strip()
+    return (not masked or masked.startswith(("/", "@", "＠")) or sensitive(prompt)
+            or HOLD.search(prompt) or CANCEL.fullmatch(prompt) or RETRACT.search(prompt)
+            or PROTECTED.search(prompt))
+
+
 def classify(routes, policy, settings, prompt):
     """Stateless and side-effect-free except for the optional classification call."""
     sam = next(a for a in settings.agents if a.kind == "loop")
     if not policy.enabled:
         return Decision("", "本空间已关闭自动指派")
+    if routes.permissions.active_entry in business.GROUPS and not (policy.business_routing and policy.group_routing):
+        return Decision("", "此工作空间未开启群聊业务分派")
+    if policy.business_routing:
+        if protected(prompt):
+            return Decision("", "保留给 SAM 处理")
+        result = business.classify(routes, policy, settings, prompt)
+        return Decision(result.target, result.question or result.reason)
     masked = QUOTES.sub(" ", prompt).strip()
-    if (not masked or masked.startswith(("/", "@", "＠")) or sensitive(prompt)
-            or needs_direct_triage(masked) or HOLD.search(prompt) or CANCEL.fullmatch(prompt)
-            or RETRACT.search(prompt) or PROTECTED.search(prompt)):
+    if needs_direct_triage(masked) or protected(prompt):
         return Decision("", "保留给 SAM 处理，当前内容涉及澄清、保留指令或隐私保护")
     entry = routes.permissions.current()
 
@@ -237,6 +255,57 @@ def is_ding_owner(store, msg):
         return identity == ding_owner(store, db)
 
 
+def business_plan(loop, settings, msg, cid, body, private):
+    from .desktop_agents import choose_agent
+    from .loop_routing import LoopRoute
+
+    routes = loop.routes
+    entry = routes.permissions.active_entry
+    group = entry in business.GROUPS
+    if not (private or group or is_ding_owner(routes.store, msg)):
+        return None
+    workspace = admitted_workspace(routes.store, msg.workspace_snapshot)
+    if not workspace:
+        return None
+    with routes.store.connect() as db:
+        edit = read(db, workspace, settings.revision)
+        revision, _ = routes.permissions.get(entry, db)
+    policy = edit.policy
+    if not (policy.enabled and policy.business_routing and (not group or policy.group_routing)):
+        return None
+    if group and (msg.is_direct or not routes.store.allows(msg.platform, False, msg.chat_id, msg.sender_id, msg.sender_corp_id)):
+        raise LoopError("当前群未获准使用此入口。")
+    sam = next(a for a in settings.agents if a.kind == "loop")
+    named = private_assignment(settings, body).scope if private else choose_agent(settings, body)[2]
+    assigned = (msg.task_selection and (msg.task_selection.agent or loop.delegations.for_task(msg.task_selection)))
+    if msg.topic_decision:
+        assigned = assigned or loop.topics.delegation(loop.topics.audience(msg, cid), msg.topic_decision.topic)
+    if (not sam.enabled or settings.default_id != sam.id or assigned
+            or loop.state.pending_target((cid, msg.loop_actor)) is not None):
+        return None
+    if edit.registry != settings.revision and not named:
+        raise LoopError("Agent 配置已更新，请在「SAM 智能路由」核对后保存。")
+    # A reply such as “生产” can start a new model topic. Scope the question to
+    # the actual sender and task, independent of the topic classifier.
+    scope = (cid, msg.task_scope_actor or msg.sender_id, workspace)
+    result = business.intake(routes, policy, settings, scope, edit.revision, body,
+                             skip=named or protected(body))
+    if not result:
+        if named or body.startswith("/"):
+            return None
+        if CANCEL.fullmatch(body):
+            return LoopRoute(sam, "已取消本轮分派。", "command")
+        return LoopRoute(sam, body, sam_only=True)
+    decision, prompt = result
+    if decision.question:
+        return LoopRoute(sam, decision.question, "clarify")
+    if not decision.target:
+        return LoopRoute(sam, body, routing_reason=decision.reason, sam_only=True)
+    item = next(a for a in settings.agents if a.id == decision.target)
+    stamp = (workspace, edit.revision, edit.registry, revision)
+    return LoopRoute(item, prompt, routing_snapshot=stamp, routing_reason=decision.reason)
+
+
 def select(routes, settings, prompt, snapshot):
     """Return a decision plus the exact policy version to recheck before dispatch."""
     workspace = admitted_workspace(routes.store, snapshot)
@@ -245,7 +314,7 @@ def select(routes, settings, prompt, snapshot):
     with routes.store.connect() as db:
         edit = read(db, workspace, settings.revision)
         permission_revision, _ = routes.permissions.get(routes.permissions.active_entry, db)
-    if not edit.policy.enabled:
+    if not edit.policy.enabled or edit.policy.business_routing:
         return None
     if edit.registry != settings.revision:
         raise LoopError("Agent 配置已更新。请在「SAM 智能路由」重新核对并保存候选，或直接点名。")
@@ -303,10 +372,14 @@ def mount_sam_policy(app, store, desktop_agents):
             raise HTTPException(409, "请先启用内置 SAM。")
         with routes.permissions.request(edit.entry, edit.text, routes) as prompt:
             settings = routes.settings()
-            choice = private_assignment(settings, prompt)
-            target = choice.item
+            if edit.entry in business.GROUPS:
+                from .desktop_agents import choose_agent
+                target, _, explicit = choose_agent(settings, prompt)
+            else:
+                choice = private_assignment(settings, prompt)
+                target, explicit = choice.item, choice.scope
             reason = "明确指派或会话控制"
-            if not choice.scope:
+            if not explicit:
                 if routes.permissions.current() is not None:
                     target = next((a for a in settings.agents if a.id == settings.default_id), None)
                     if target is None:
