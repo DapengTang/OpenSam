@@ -296,6 +296,9 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         stop_memory = threading.Event()
         if desktop_agent_routing:
             from .work_ledger import run_worker
+            from .group_context import cleanup_worker
+            threading.Thread(target=cleanup_worker, args=(store, stop_memory),
+                             daemon=True, name="opensam-group-cleanup").start()
             threading.Thread(target=run_worker, args=(store, stop_memory),
                              daemon=True, name="cybersam-work-memory").start()
         try:
@@ -360,6 +363,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         from .memory_models import mount_memory_models
         from .work_ledger import mount as mount_work_ledger
         mount_sam_policy(app, store, desktop_agents)
+        from . import group_context
+        group_context.mount(app, store)
         mount_memory_models(app, store)
         mount_work_ledger(app, store)
         from .entry_permissions import mount_entry_permissions

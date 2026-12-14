@@ -54,6 +54,13 @@ def reply_identity(config, source):
     return "reply-v1:" + hashlib.sha256(_json(identity).encode()).hexdigest()
 
 
+def _outbound(source, text):
+    from .group_context import mask
+    if source["platform"] in ("dingtalk", "feishu") and not source["is_direct"]:
+        return mask(text)
+    return text
+
+
 def _steps(text, admission, *, fallback=False):
     budget = admission["chunk_bytes"]
     if fallback:
@@ -113,7 +120,7 @@ class ReplyOutbox(DeliveryQueue):
     def _insert(db, turn, admission, text, *, fallback=False):
         source = json.loads(turn["source_metadata_json"])
         route = {name: source[name] for name in ROUTE_FIELDS}
-        steps = _steps(text, admission, fallback=fallback)
+        steps = _steps(_outbound(source, text), admission, fallback=fallback)
         event_id = "reply:" + turn["turn_id"] + (":fallback" if fallback else "")
         now = time.time()
         for idx, (kind, payload) in enumerate(steps):
@@ -152,7 +159,7 @@ class ReplyOutbox(DeliveryQueue):
         fallback = claim["event_id"] == "reply:" + tid + ":fallback"
         if claim["event_id"] != "reply:" + tid and not fallback:
             raise DeliveryError("回复步骤标识不一致。")
-        steps = _steps(answer, row, fallback=fallback)
+        steps = _steps(_outbound(source, answer), row, fallback=fallback)
         idx = claim["part_index"]
         expected_key = hashlib.sha256(f"{claim['event_id']}:{idx}".encode()).hexdigest()[:48]
         if (claim["idempotency_key"] != expected_key or claim["delivery_id"] != "reply_" + expected_key

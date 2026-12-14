@@ -273,7 +273,7 @@ class FeishuBot:
             msg.get("mentions") or data.get("mentions") or (isinstance(raw, str) and "<at " in raw)
         ):
             return
-        reply_to = msg.get("reply_to") or msg.get("parent_id") or msg.get("root_id") or ""
+        reply_to = msg.get("parent_id") or msg.get("reply_to") or msg.get("root_id") or ""
         if msg_type == "text" and not isinstance(content.get("text"), str):
             # Processed CLI text is not a JSON string; preserve it verbatim.
             content = {"text": raw if isinstance(raw, str) else ""}
@@ -327,6 +327,10 @@ class FeishuBot:
             error = "未能读取这条消息的附件。请确认权限后重新发送原图或文件。"
             text = error
 
+        if is_group and msg_type == "text" and (msg.get("mentions") or data.get("mentions")):
+            cleaned = re.sub(r"^\s*(?:@_user_\d+|<at\s+[^>]+>[^<]*</at>)\s*", "", text, count=1)
+            if cleaned != text and not deep_images_enabled(self.router):
+                text, loader = cleaned, None
         if not text and not local_files and loader is None:
             return
         chat_title = ""
@@ -345,7 +349,8 @@ class FeishuBot:
             local_files=local_files,
             bot_instance=self._cli_path,
             platform_msg_id=message_id,
-            reply_to_msg_id=reply_to,
+            reply_to_msg_id=reply_to if isinstance(reply_to, str) else "",
+            sender_corp_id=str(data.get("tenant_key") or event.get("tenant_key") or "") if is_group else "",
             raw=event,
             is_direct=not is_group,
             attachment_loader=loader, attachment_error=error,
@@ -368,7 +373,7 @@ class FeishuBot:
                     if not recall_still_allowed(self.router.agent_routing, incoming, response):
                         if health:
                             health.activity("feishu", result="授权或项目已变化，已停止投递")
-                        return
+                        return False
                 self._send_reply(message_id, chat_id, response)
             except Exception:
                 if health:
@@ -561,11 +566,14 @@ class FeishuBot:
 
     def _send_reply(self, message_id: str, chat_id: str, response: OutgoingMessage) -> None:
         """Send reply via lark-cli im +messages-reply or +messages-send."""
-        deliver_reply(response,
-                      lambda body: self._send_text_reply(message_id, chat_id, body),
+        def send(body):
+            confirmed = self._send_text_reply(message_id, chat_id, body)
+            if confirmed is not True and getattr(response, "public_turn", None):
+                response.public_turn = None
+        deliver_reply(response, send,
                       lambda path: self._send_file(chat_id, path), **delivery_options(self.router))
 
-    def _send_text_reply(self, message_id: str, chat_id: str, text: str) -> None:
+    def _send_text_reply(self, message_id: str, chat_id: str, text: str) -> bool:
         """Reply once with stdin text. An ambiguous result cannot trigger another send."""
         key = hashlib.sha256((message_id + "\0" + text).encode()).hexdigest()[:40]
         args = [
@@ -583,7 +591,10 @@ class FeishuBot:
         loop = getattr(getattr(self.router,"agent_routing",None),"loop",None)
         if (loop and isinstance(data,dict) and envelope.get("ok") is True and data.get("chat_id")==chat_id
                 and isinstance(data.get("message_id"),str)):
-            loop.tasks.link_platform_reply("feishu",self._cli_path,chat_id,message_id,data["message_id"])
+            if data["message_id"]:
+                loop.tasks.link_platform_reply("feishu", self._cli_path, chat_id, message_id, data["message_id"])
+                return True
+        return False
 
     def _send_file(self, chat_id: str, file_path: str) -> None:
         """Send file via lark-cli."""

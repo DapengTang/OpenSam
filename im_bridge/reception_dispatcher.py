@@ -107,7 +107,17 @@ def dispatch_reply(router, message, deliver, *, on_accepted=None):
         # A model may have been running while the operator revoked admission.
         # Keep its local result, but never send it after that revocation.
         if not isinstance(getattr(router, "dispatcher", None), ReceptionDispatcher) or message_allowed(router, message):
-            deliver(reply)
+            from . import group_context
+            if (message.platform in {"feishu","dingtalk"} and not message.is_direct
+                    and not message.bot_instance.startswith("dws-personal:") and isinstance(reply.text, str)):
+                reply.text = group_context.mask(reply.text)
+            if not group_context.still_allowed(router, message, reply):
+                return
+            if isinstance(getattr(reply, "group_guard", None), tuple):
+                reply.before_send = lambda: group_context.still_allowed(router, message, reply)
+            accepted = deliver(reply)
+            if accepted is not False and group_context.still_allowed(router, message, reply):
+                group_context.published(getattr(router,"desktop_store",None), message, reply)
     dispatcher = getattr(router, "dispatcher", None)
     if (isinstance(dispatcher,ReceptionDispatcher) and message.platform=="feishu" and message.is_direct
             and router.config.agent.topic_routing and router.config.agent.loop_enabled and message.platform_msg_id):

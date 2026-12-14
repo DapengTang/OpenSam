@@ -14,6 +14,8 @@ Prerequisites:
 
 from __future__ import annotations
 
+from .group_context import quote as group_quote
+
 import json
 import logging
 import os
@@ -410,6 +412,8 @@ class DingTalkBot:
             reply_token="",
             local_files=local_files,
             bot_instance=self._dws_path,
+            reply_to_msg_id=(group_quote(data) or group_quote(event)) if is_group else "",
+            sender_corp_id=str(data.get("corp_id") or data.get("sender_corp_id") or "") if is_group else "",
             platform_msg_id=msg_id,
             raw=event,
             is_direct=not is_group,
@@ -488,15 +492,18 @@ class DingTalkBot:
         response: OutgoingMessage, is_group: bool, msg_id: str = "",
     ) -> None:
         """Send reply via DWS chat message send."""
-        deliver_reply(response,
-                      lambda body: self._send_text(chat_id, sender_id, body, is_group, msg_id),
+        def send(body):
+            confirmed = self._send_text(chat_id, sender_id, body, is_group, msg_id)
+            if confirmed is not True and getattr(response, "public_turn", None):
+                response.public_turn = None
+        deliver_reply(response, send,
                       lambda path: self._send_file(chat_id, sender_id, path, is_group),
                       **delivery_options(self.router))
 
     def _send_text(
         self, chat_id: str, sender_id: str,
         text: str, is_group: bool, msg_id: str = "",
-    ) -> None:
+    ) -> bool:
         """Send text message. Uses webhook robot if configured, else dws chat message send.
 
         Quote-reply (+messages-reply with @) requires user/bot identity, not webhook;
@@ -520,7 +527,7 @@ class DingTalkBot:
                 raise RuntimeError("Webhook text send failed")
             else:
                 logger.info("Webhook text sent successfully")
-            return
+            return False
 
         args = ["chat", "message", "send", "--content", text, "--yes", "-f", "json"]
         if is_group and chat_id:
@@ -539,6 +546,14 @@ class DingTalkBot:
         else:
             logger.info("DWS text sent successfully")
             logger.debug('DWS send result')
+            if is_group and msg_id:
+                from .reply_sender import ReplySender
+                from .group_context import link
+                receipt = ReplySender._dws_receipt(rc, out, {"chat_id": chat_id})
+                if receipt.status == "sent":
+                    link(self.router, self._dws_path, chat_id, msg_id, receipt.receipt["message_id"])
+                    return True
+            return False
 
     def _send_file(
         self, chat_id: str, sender_id: str,

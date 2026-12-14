@@ -128,3 +128,67 @@ class BusinessRoutingTests(TestCase):
             self.routes.loop.respond(plan, msg, self.cid, "before")
         self.http.assert_not_called()
         self.codex.assert_not_called()
+
+    def test_chatter_leaves_both_kinds_of_questions_untouched(self):
+        for index, (question, expected, detail, agent) in enumerate([
+            ("生产环境出问题了", ASK_DETAIL, "订单 12345678 支付失败", CODEX),
+            ("任务号 1234567 商家为什么拒绝报名", ASK_ENV, "测试", HARNESS),
+        ]):
+            self.assertEqual(self.route(question, f"q{index}")[1].prompt, expected)
+            with self.routes.store.connect() as db:
+                before = [tuple(r) for r in db.execute("SELECT * FROM sam_business_pending")]
+            with patch.object(self.routes.loop.provider, "json_reply") as classifier:
+                chat = self.route("一点也不好笑", f"chat{index}")[1]
+                self.assertNotIn(question, chat.prompt)
+                self.assertEqual(chat.item.kind, "loop")
+                classifier.assert_not_called()
+            with self.routes.store.connect() as db:
+                self.assertEqual(before, [tuple(r) for r in db.execute("SELECT * FROM sam_business_pending")])
+            answer = self.route(detail, f"a{index}")[1]
+            self.assertEqual(answer.item.id, agent)
+            self.assertNotIn("好笑", answer.prompt)
+            with self.assertRaises(LoopError):
+                self.route(detail, f"a{index}")
+
+    def test_two_incidents_and_expiry(self):
+        self.route("任务 12345678 为什么报名被拒", "a")
+        self.route("订单 22345678 支付失败", "b")
+        self.assertIn("多个", self.route("生产", "amb")[1].prompt)
+        answer = self.route("报名那个，测试", "test")[1]
+        self.assertEqual(answer.item.id, HARNESS)
+        self.assertNotIn("支付", answer.prompt)
+        with self.routes.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sam_business_pending").fetchone()[0], 1)
+            db.execute("UPDATE sam_business_pending SET updated=0")
+        self.assertEqual(self.route("生产", "expired")[1].mode, "clarify")
+        self.codex.assert_not_called()
+
+    def test_group_end_to_end_with_business_policy(self):
+        from im_bridge.reception_dispatcher import dispatch_reply
+
+        draft = self.client.get("/group-context?platform=dingtalk&chat=team").json()
+        self.client.put("/group-context", json=dict(draft, enabled=True)).raise_for_status()
+
+        def deliver(who, body, key, answer="普通回复"):
+            self.flash.return_value = {"content": answer}
+            msg = IncomingMessage("dingtalk", body, "text", "team", who, bot_instance="bot",
+                                  platform_msg_id=key, sender_corp_id="corp")
+            replies = []
+            dispatch_reply(self.router, msg, lambda reply: replies.append(reply.text))
+            return replies[0]
+
+        self.assertIn("测试环境", deliver("B", "任务号 12345678 报名为什么被拒 13800000000", "biz"))
+        deliver("A", "生产", "other")
+        deliver("A", "讲一个笑话，不要谐音梗", "humor", "第一段笑话")
+        self.assertEqual(deliver("B", "一点也不好笑", "feedback", "另一段笑话"), "另一段笑话")
+        self.assertNotIn("12345678", str(self.flash.call_args))
+        self.assertIn("不要谐音梗", str(self.flash.call_args))
+        self.codex.assert_not_called()
+        self.http.assert_not_called()
+        deliver("B", "测试", "confirmed")
+        self.http.assert_called_once()
+        self.assertIn("报名", str(self.http.call_args))
+        self.assertIn("测试环境", deliver("B", "刚才那个报名问题继续查", "resume"))
+        deliver("A", "刚才那个报名问题继续查", "alien")
+        self.http.assert_called_once()
+        self.codex.assert_not_called()

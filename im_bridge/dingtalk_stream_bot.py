@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .group_context import quote as group_quote
+
 import logging
 import asyncio
 import queue
@@ -240,6 +242,7 @@ class DingTalkStreamBot:
             platform="dingtalk", text=text, msg_type=kind, chat_id=chat,
             sender_id=user or data.get("senderId", ""),
             sender_name=data.get("senderNick", ""), local_files=files,
+            reply_to_msg_id=(group_quote(data) or group_quote(data.get('text')) or group_quote(content)) if group else "",
             platform_msg_id=data["msgId"], bot_instance=self.sender.robot_code,
             is_direct=not group, sender_corp_id=data.get("senderCorpId", ""),
             attachment_loader=loader, raw=data, queued_revision=revision,
@@ -250,7 +253,7 @@ class DingTalkStreamBot:
             if getattr(reply, "project_recall", None):
                 from .work_ledger import recall_still_allowed
                 if not recall_still_allowed(self.router.agent_routing, message, reply):
-                    return
+                    return False
             def send_file(path):
                 result = (self.sender.send_file_to_group(chat, path) if group
                           else self.sender.send_file_to_user(user, path))
@@ -272,6 +275,10 @@ class DingTalkStreamBot:
                   else self.sender.reply_to_direct_message(user, original_text, text))
         if not result.success:
             raise RuntimeError("Bot text delivery failed")
+        remote = getattr(result, "remote_id", "")
+        if group and isinstance(remote, str) and remote:
+            from .group_context import link
+            link(self.router, self.sender.robot_code, chat, message_id, remote)
 
     def _work(self) -> None:
         while True:

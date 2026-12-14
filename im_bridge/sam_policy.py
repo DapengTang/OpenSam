@@ -255,7 +255,7 @@ def is_ding_owner(store, msg):
         return identity == ding_owner(store, db)
 
 
-def business_plan(loop, settings, msg, cid, body, private):
+def business_plan(loop, settings, msg, cid, source, body, private):
     from .desktop_agents import choose_agent
     from .loop_routing import LoopRoute
 
@@ -289,7 +289,7 @@ def business_plan(loop, settings, msg, cid, body, private):
     # the actual sender and task, independent of the topic classifier.
     scope = (cid, msg.task_scope_actor or msg.sender_id, workspace)
     result = business.intake(routes, policy, settings, scope, edit.revision, body,
-                             skip=named or protected(body))
+                             skip=named or protected(body), source=source)
     if not result:
         if named or body.startswith("/"):
             return None

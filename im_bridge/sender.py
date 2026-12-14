@@ -44,6 +44,7 @@ class SendResult:
     success: bool
     message: str = ""
     detail: str = ""
+    remote_id: str = ""
 
 
 class DingTalkSender:
@@ -133,7 +134,12 @@ class DingTalkSender:
                        and bool((result.get("result") or {}).get("processQueryKey")))
         except (ValueError, TypeError, AttributeError):
             success = False
-        return SendResult(success, "Bot quote submitted" if success else "Bot quote send failed")
+        payload = result["result"] if success else {}
+        remote = payload.get("openMessageId") or payload.get("messageId") or payload.get("msgId")
+        room = payload.get("openConversationId") or payload.get("conversationId")
+        valid = isinstance(remote, str) and 0 < len(remote) <= 256 and (not room or room == chat_id)
+        return SendResult(success, "Bot quote submitted" if success else "Bot quote send failed",
+                          remote_id=remote if valid else "")
 
     def reply_to_direct_message(self, user_id: str, original_text: str, text: str) -> SendResult:
         """Bot DM API has no native quote: render the original question in a Markdown blockquote."""

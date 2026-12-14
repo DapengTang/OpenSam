@@ -55,6 +55,7 @@ class IncomingMessage:
     task_selection: Any = field(default=None, repr=False)
     shared_view: dict = field(default_factory=dict, repr=False)
     task_scope_actor: str = ""
+    public_turn: Any = field(default=None, repr=False)
     topic_decision: Any = field(default=None, repr=False)
     topic_audience: str = ""
     topic_lane: str = ""
@@ -70,6 +71,9 @@ class IncomingMessage:
 
 @dataclass
 class OutgoingMessage:
+    public_turn: Any = field(default=None, repr=False, init=False)
+    group_guard: Any = field(default=None, repr=False, init=False)
+    before_send: Any = field(default=None, repr=False, init=False)
     text: str = ""
     file_paths: list[str] = field(default_factory=list)
     status: str = "generated"

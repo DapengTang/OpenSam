@@ -632,6 +632,10 @@ class DesktopAgents:
             instance = fingerprint(instance, msg.topic_decision.topic, msg.topic_decision.epoch)
             suffix += ":topic:" + instance
             original_session = ""
+        group = msg.platform in {"dingtalk", "feishu"} and not msg.is_direct
+        if group:
+            suffix += ":member:" + fingerprint(cid, msg.sender_corp_id, msg.sender_id, instance)
+            original_session = ""
         registered_title = ""
         if item.kind == "codex":
             backend = f"{item.id}:codex"+suffix
@@ -653,7 +657,7 @@ class DesktopAgents:
                 codex_config = replace(codex_config, cli_args=model_args(codex_config.cli_args, item.model))
             client = CodexClient(codex_config)
             context = SessionContext(session_id=cid, native_session_id=native_id, working_dir=working_dir)
-            if msg.topic_decision:
+            if msg.topic_decision or group:
                 context.session_id = backend
             if scoped:
                 context.task_id,context.project_id = selected.task,selected.project
@@ -673,7 +677,7 @@ class DesktopAgents:
                 backend += ":private-v2"
             if scoped:
                 self.loop.tasks.claim(key,backend)
-            context = SessionContext(session_id=cid, native_session_id=self.native_thread(cid, backend) if reuse else "")
+            context = SessionContext(session_id=backend if group else cid, native_session_id=self.native_thread(cid, backend) if reuse else "")
             if scoped:
                 context.task_id,context.project_id = selected.task,selected.project
             if managed:
@@ -698,7 +702,7 @@ class DesktopAgents:
         if result.native_session_id and reuse:
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if (scoped or msg.topic_decision) and (context.native_session_id and context.native_session_id!=result.native_session_id or
+                if (scoped or msg.topic_decision or group) and (context.native_session_id and context.native_session_id!=result.native_session_id or
                                db.execute("""SELECT 1 FROM desktop_agent_threads WHERE native_id=? AND
                                    (conversation_id<>? OR backend<>?) AND substr(backend,1,length(?))=?""",
                                    (result.native_session_id,cid,backend,item.id+":",item.id+":")).fetchone()):

@@ -518,6 +518,13 @@ class TaskRouter:
                 ON r.cid=c.id AND r.source=c.id||':'||? WHERE c.platform=? AND c.bot_instance=? AND c.chat_id=?""",
                 (inbound, platform, bot, chat),
             ).fetchall()
+            if not rows and platform in ("feishu", "dingtalk") and remote and len(remote)<=256:
+                public = db.execute("""SELECT c.id,m.message_key FROM conversations c JOIN chat_messages m
+                    ON m.conversation_id=c.id AND m.message_key=c.id||':'||? WHERE c.platform=?
+                    AND c.bot_instance=? AND c.chat_id=? AND m.role='user'""",(inbound,platform,bot,chat)).fetchall()
+                if len(public)==1:
+                    db.execute("INSERT OR IGNORE INTO sam_task_reply_ids VALUES(?,?,?)",(public[0][0],remote,public[0][1]))
+                    return
             if not rows and db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_jobs'").fetchone():
                 rows = db.execute("""SELECT c.id,j.source FROM conversations c JOIN topic_jobs j
                     ON j.source=c.id||':'||? WHERE c.platform=? AND c.bot_instance=? AND c.chat_id=?""",

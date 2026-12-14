@@ -43,11 +43,17 @@ def markdown_filename(text):
 
 def deliver_reply(response, send_text, send_file, *, threshold=2000, byte_limit=3000):
     """Callbacks must raise or return False on failure. Temporary files are private."""
+    def verify():
+        if getattr(response, "before_send", None) and not response.before_send():
+            raise PermissionError("群聊权限或工作空间已变化，停止投递")
+
     def text_send(text):
+        verify()
         if send_text(text) is False:
             raise RuntimeError("文本发送失败")
 
     def file_send(path):
+        verify()
         if send_file(path) is False:
             raise RuntimeError("附件发送失败")
 
@@ -65,6 +71,8 @@ def deliver_reply(response, send_text, send_file, *, threshold=2000, byte_limit=
                 path.chmod(0o600)
                 text_send(introduction(response.text))
                 file_send(str(path))
+        except PermissionError:
+            raise
         except Exception:
             logger.warning("Markdown delivery unavailable; falling back to text", exc_info=False)
             text_send("Markdown 附件未能完成发送，以下为完整正文（分段）：")
