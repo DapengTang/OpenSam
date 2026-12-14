@@ -15,6 +15,13 @@ from .deepseek_provider import LoopError
 from .project_workspace import read_choice, read_scope
 
 PROJECT = re.compile(r"(?:^|[\s，,；;])([A-Za-z0-9][\w.-]{0,30}|[\u3400-\u9fff]{1,12})\s*项目(?:的)?")
+# A request for a portfolio or its status is not a declaration of a project/task.
+INVENTORY = re.compile(
+    r"(?:哪些|多少|几个|什么|所有|全部|各个|全部的|现有的|目前的|当前的|在做的|在研的|在推进的)\s*项目"
+    r"|项目(?:都有|有|包括|共|一共)?(?:哪些|几个|多少|什么)"
+    r"|^(?:请|帮我|给我|想|我想|看看|看下|列出|列一下|盘点|查一下|现在|目前|当前|我们|的|所有|一下)*"
+    r"项目(?:清单|列表|总览|概况|汇总|情况|进展|进度|吗|呢|[？?。]|$)"
+)
 PREFIX = re.compile(r"^(?:[@＠][\w.-]+|/agent\s+\S+)\s*")
 CONTINUE = re.compile(r"^(?:请)?(?:接着|接续|继续|还是刚才|回到|接下来|再(?:检查|改|看)|按刚才|刚才那个)")
 ACTION = re.compile(
@@ -416,6 +423,8 @@ class TaskRouter:
             probe = CONTINUE.sub("", probe, count=1).lstrip()
         probe = re.sub(r"^项目\s+([A-Za-z0-9][\w.-]{0,30})\s*(?:的|[：:，,])?\s*", r"\1 项目", probe)
         projects = list(PROJECT.finditer(probe))
+        if not grant and not linked and INVENTORY.search(probe):
+            return Selection(body)
         if len(projects) > 1:
             return ask("这条消息涉及多个项目，请分别发送每个任务的请求及要共享的原句。")
         if projects and projects[0].start() == 0:

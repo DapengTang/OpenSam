@@ -84,3 +84,11 @@ class ReplyDeliveryTests(unittest.TestCase):
                 bot._send_reply('message', 'chat', response)
                 parts = [c.args[2] for c in text.call_args_list]
             self.assertEqual(''.join(parts[2:]), response.text)
+
+    def test_table_preview_is_more_than_opening(self):
+        body = "情况如下：\n## 项目清单\n| 名称 | 阶段 |\n|---|---|\n| 例子甲 | 评审 |\n| 例子乙 | 开发 |\n" + "说明" * 1000
+        sent = []
+        deliver_reply(OutgoingMessage(text=body), sent.append, lambda _: True, byte_limit=512)
+        self.assertIn("例子甲", sent[0])
+        self.assertIn("例子乙", sent[0])
+        self.assertLessEqual(len(sent[0].encode()), 512)

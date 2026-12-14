@@ -69,7 +69,7 @@ def _steps(text, admission, *, fallback=False):
     if admission["personal"]:
         return [("text", part) for part in chunks(text)]
     if len(text) > admission["long_threshold"] or len(text.encode()) > budget:
-        return [("text", introduction(text)), ("markdown", text)]
+        return [("text", introduction(text, budget)), ("markdown", text)]
     return [("text", text)]
 
 

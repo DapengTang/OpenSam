@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .group_context import quote as group_quote
+from .answer_followup import intent as answer_intent
 
 import logging
 import asyncio
@@ -242,7 +243,7 @@ class DingTalkStreamBot:
             platform="dingtalk", text=text, msg_type=kind, chat_id=chat,
             sender_id=user or data.get("senderId", ""),
             sender_name=data.get("senderNick", ""), local_files=files,
-            reply_to_msg_id=(group_quote(data) or group_quote(data.get('text')) or group_quote(content)) if group else "",
+            reply_to_msg_id=(group_quote(data) or group_quote(data.get('text')) or group_quote(content)) if group or answer_intent(text) else "",
             platform_msg_id=data["msgId"], bot_instance=self.sender.robot_code,
             is_direct=not group, sender_corp_id=data.get("senderCorpId", ""),
             attachment_loader=loader, raw=data, queued_revision=revision,

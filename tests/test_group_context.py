@@ -302,3 +302,10 @@ class GroupTests(TestCase):
         published(self.routes.store, msg, results[0])
         with self.routes.store.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM group_public_turns WHERE source LIKE '%:second'").fetchone()[0], 1)
+
+    def test_public_summary_uses_only_published_turn(self):
+        self.send("讲个笑话", "source", answer="上一条公开的笑话")
+        prompt, text = self.send("给我一个简短的总结", "short", "B", answer="一句话")
+        self.assertIn("上一条公开的笑话", prompt)
+        self.assertEqual(text, "一句话")
+        self.assertNotIn("上一条公开的笑话", self.send("总结一下", "alien", "B", room="other")[0])

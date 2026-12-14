@@ -237,6 +237,7 @@ def owned_reference(store, msg, cid):
 
 def resolve(loop, msg, cid, source, body, sam):
     from .loop_routing import LoopRoute
+    from .answer_followup import intent
 
     store = loop.routes.store
     state = scope(store, msg, cid)
@@ -279,6 +280,10 @@ def resolve(loop, msg, cid, source, body, sam):
                     "clarify",
                 )
             return None
+    elif intent(body):
+        if not rows:
+            return LoopRoute(sam, ASK, "clarify")
+        chosen = rows[0]
     elif (
         FOLLOW.search(body)
         and rows

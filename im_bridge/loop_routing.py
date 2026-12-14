@@ -13,6 +13,7 @@ from .loop_intake import NEW_TOPIC, vague_direct_request
 
 if TYPE_CHECKING:
     from .desktop_agents import DesktopAgent
+    from .answer_followup import Answer
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class LoopRoute:
     project_query: str = ""
     entry: str = ""
     model_choice: tuple[str, str] | None = None
+    answer_view: Answer | None = None
 
 
 def scoped_route(loop, settings, text, scope):

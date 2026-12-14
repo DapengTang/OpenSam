@@ -85,6 +85,7 @@ class OutgoingMessage:
     context_update_id: str = field(default="", repr=False)
     reply_footer: str = ""
     project_recall: tuple[str, str] | None = field(default=None, repr=False)  # Query and actor for Feishu delivery checks.
+    inline_only: bool = False
 
 
 def personal_message_body(text: str, owner: str) -> str:

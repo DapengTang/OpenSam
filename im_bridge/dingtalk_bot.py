@@ -15,6 +15,7 @@ Prerequisites:
 from __future__ import annotations
 
 from .group_context import quote as group_quote
+from .answer_followup import intent as answer_intent
 
 import json
 import logging
@@ -412,7 +413,7 @@ class DingTalkBot:
             reply_token="",
             local_files=local_files,
             bot_instance=self._dws_path,
-            reply_to_msg_id=(group_quote(data) or group_quote(event)) if is_group else "",
+            reply_to_msg_id=(group_quote(data) or group_quote(event)) if is_group or answer_intent(text) else "",
             sender_corp_id=str(data.get("corp_id") or data.get("sender_corp_id") or "") if is_group else "",
             platform_msg_id=msg_id,
             raw=event,
