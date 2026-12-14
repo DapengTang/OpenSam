@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import fcntl
 import hashlib
+import re
 import time
 import threading
 from contextlib import nullcontext
@@ -80,6 +81,22 @@ class OutgoingMessage:
     context_update_id: str = field(default="", repr=False)
     reply_footer: str = ""
     project_recall: tuple[str, str] | None = field(default=None, repr=False)  # Query and actor for Feishu delivery checks.
+
+
+def personal_message_body(text: str, owner: str) -> str:
+    """Strip one verified DWS recipient, leaving any agent directive in the body."""
+    owner = owner.strip()
+    if not owner:
+        return text
+    # DWS can prepend the group nickname to the configured name as 昵称☞姓名.
+    # The at-me event alone does not identify every @ token in a multi-mention.
+    recipient = re.match(
+        rf"^\s*[@＠](?:[^@＠\s]{{1,100}}☞)?{re.escape(owner)}(?=$|[\s:：,，])",
+        text,
+    )
+    if not recipient:
+        return text
+    return text[recipient.end():].lstrip().lstrip(":：,，").lstrip()
 
 
 class MessageRouter:
@@ -298,6 +315,11 @@ class MessageRouter:
         if self.config.agent.type.lower() == "deepagents":
             from .reception_service import process_reception
             return process_reception(self, msg, target_session_id, on_accepted)
+        personal = self.personal_reply_rule(msg)
+        body = personal_message_body(msg.text, personal.user_name) if personal else msg.text
+        if personal and not body.strip() and not (msg.parts or msg.local_files or msg.attachment_loader):
+            return OutgoingMessage()
+        # Preserve the original text for history and duplicate-message checks.
         cid, key, fresh = self.desktop_store.receive(msg)
         if not fresh:
             if self.agent_routing:
@@ -308,6 +330,8 @@ class MessageRouter:
                                            user_visible_error=True, reply_footer=SAM_FEEDBACK)
                 self.agent_routing.recover_reply(cid,key,msg.sender_id,message=msg)
             return OutgoingMessage()
+        if body != msg.text:
+            msg = replace(msg, text=body)
         from .progress import report_to, emit
         rid = self.desktop_store.start_execution(cid, key, selection=msg.workspace_snapshot)
         try:

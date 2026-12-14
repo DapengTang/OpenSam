@@ -101,6 +101,19 @@ class PersonalRepliesTests(unittest.TestCase):
         self.bot._handle_event(self.event())
         self.assertEqual([call.args[0][1] for call in self.bot._dws_run.call_args_list], ["+messages-add-emoji"])
 
+    def test_visible_local_diagnostics_are_never_sent_as_owner(self):
+        self.bot._acknowledge = Mock()
+        for index, text in enumerate((
+            "找不到指定 Agent，请检查设置中的点名标识。",
+            "请为此入口配置可用的默认 Agent。",
+            "上游模型调用失败，请检查设置。",
+            "图片无法读取，请重新发送原图。内部诊断",
+        )):
+            error = OutgoingMessage(text=text, status="failed", user_visible_error=True)
+            with patch.object(self.router, "process", return_value=error):
+                self.bot._handle_event(self.event(message_id=f"error-{index}"))
+        self.bot._dws_run.assert_not_called()
+
     def test_account_mismatch_fails_closed(self):
         bot = PersonalReplyBot(self.config.dingtalk, self.router, self.temp.name, [self.rule])
         bot._dws_run = Mock(return_value=(0, json.dumps(dict(authenticated=True, user_id="another", corp_id="corp")), ""))

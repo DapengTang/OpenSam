@@ -188,3 +188,53 @@ def test_independent_feishu_receiver_writes_its_own_store(system, tmp_path):
     assert "独立飞书" in rows["feishu_dm"]["unavailable"]
     assert rows["desktop"]["revision"] == 1
     assert write(client, "feishu_dm", rule()).status_code == 409
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_dingtalk_recipient_and_agent_are_separate(system, monkeypatch, tmp_path, loop):
+    from im_bridge.personal_reply_bot import AT_EVENT, PersonalReplyBot
+
+    start, cfg = system
+    owner = PersonalReplyRule(conversation_id="group", profile="pilot",
+                              user_name="测试身份", open_dingtalk_id="self")
+    cfg.dingtalk.personal_reply_rules = [owner]
+    client, router = start(loop)
+    register(client)
+    assert write(client, "dingtalk_personal",
+                 rule("trae-personal", **{"trae-personal": ["bridge-model"]})).is_success
+    execute = Mock(return_value=AgentResult(True, text="正常回答"))
+    monkeypatch.setattr("im_bridge.http_agent_client.HTTPAgentClient.execute", execute)
+    bot = PersonalReplyBot(cfg.dingtalk, router, tmp_path, [owner])
+    bot._verify_owner = Mock()
+    bot._acknowledge = Mock()
+    bot._dws_run = Mock(return_value=(0, '{"success":true}', ""))
+
+    def mention(key, text):
+        bot._handle_event(dict(type=AT_EVENT, conversation_id="group", message_id=key,
+                               sender_open_dingtalk_id="friend", content=text))
+
+    original = "@Sam·昵称☞测试身份 你好"
+    mention("plain", original)
+    mention("explicit", "＠测试身份： @my-trae[bridge-model] 你好")
+    assert execute.call_count == bot._dws_run.call_count == 2
+    assert all("你好" in call.args[0] and "☞" not in call.args[0] for call in execute.call_args_list)
+    bot._seen_msg_ids.clear()
+    mention("plain", original)
+    mention("empty", "@Sam·昵称☞测试身份 ")
+    mention("unknown", "@测试身份 @missing 你好")
+    mention("blocked", "@测试身份 @codex 你好")
+    assert execute.call_count == bot._dws_run.call_count == 2
+    with router.desktop_store.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM chat_messages WHERE text=?", (original,)).fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM chat_messages WHERE role='assistant' AND status='failed'").fetchone()[0] == 2
+
+
+def test_only_one_exact_leading_recipient_is_removed():
+    from im_bridge.message_router import personal_message_body
+
+    owner = "测试.本人"
+    for text in ["@codex 你好", "@其他人 你好", "@测试.本人甲 你好", "正文里 @测试.本人",
+                 "@测试X本人 你好", "@同事 @测试.本人 你好", "@别人测试.本人 你好"]:
+        assert personal_message_body(text, owner) == text
+    assert personal_message_body(" ＠小名☞测试.本人，@sam 你好", owner) == "@sam 你好"
+    assert personal_message_body("@测试.本人 @测试.本人 你好", owner) == "@测试.本人 你好"

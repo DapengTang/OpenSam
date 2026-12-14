@@ -17,6 +17,15 @@ from .output_guard import contains_private_output
 logger = logging.getLogger(__name__)
 AT_EVENT = "user_im_message_receive_at"
 
+# user_visible_error also covers local setup and routing diagnostics. Only
+# fixed, recipient-actionable attachment notices may be sent as the owner.
+_PUBLIC_ATTACHMENT_NOTICES = frozenset({
+    "图片无法读取，请重新发送原图。",
+    "未能取得图片，请重新发送原图。",
+    "图片读取超时，请稍后重新发送。",
+    "图片无法读取或超出本轮图片限制，请重新上传；未生成看图结论。",
+})
+
 
 class PersonalReplyBot(DingTalkBot):
     def __init__(self, config, router, file_dir, rules):
@@ -110,7 +119,10 @@ class PersonalReplyBot(DingTalkBot):
         from .reception_dispatcher import dispatch_reply
         def deliver(response):
             # Failures belong in local history; do not send internal errors as the owner.
-            visible_attachment_error = getattr(response, "user_visible_error", False) is True
+            visible_attachment_error = (
+                getattr(response, "user_visible_error", False) is True
+                and response.text in _PUBLIC_ATTACHMENT_NOTICES
+            )
             if (self._stop.is_set() or not response.text
                     or (response.status == "failed" and not visible_attachment_error)
                     or contains_private_output(response.text, response.file_paths)):
