@@ -216,7 +216,9 @@ def classify(routes, policy, settings, prompt):
     limit = routes.permissions.model_rule(sam.id)
     if limit and not limit.admits(policy.model):
         return Decision("", "此入口未允许判断模型，沿用 SAM")
-    data = {"路由偏好": policy.instructions, "未指定专业职责时的首选执行者": default.target if default else "",
+    from .persona import read
+    profile = read(routes.store)[1]
+    data = {"全局调度偏好": profile.dispatch, "业务偏好": profile.business, "路由偏好": policy.instructions, "未指定专业职责时的首选执行者": default.target if default else "",
             "候选": [{"id": a.id, "名称": a.name, "类型": a.kind, "职责": a.responsibility}
                      for a in candidates.values()], "本轮原话": prompt}
     if sensitive(json.dumps(data, ensure_ascii=False)):

@@ -13,7 +13,7 @@ struct SettingsWorkspace: View {
                         .help("返回聊天（Esc 或 ⌘ ,）")
                     Text("设置").font(.system(size: 24, weight: .semibold)).padding(.bottom, 30)
                     if model.isCyberSAM {
-                        section("服务与协作", pages: [.setup, .projectWorkspace, .externalServices, .agents, .entryAgents, .deepSeek, .documentWatch])
+                        section("服务与协作", pages: [.setup, .projectWorkspace, .externalServices, .agents, .persona, .entryAgents, .deepSeek, .documentWatch])
                         section("当前项目", pages: [.taskBoard, .workLedger, .samPolicy, .groupContext, .memoryModels])
                         section("本机管理", pages: [.connection, .permissions, .service])
                     } else {
@@ -50,6 +50,7 @@ struct SettingsWorkspace: View {
                             case .appearance: AppearanceView(embedded: true)
                             case .taskBoard: TaskBoardView().id(model.connectionGeneration)
                             case .workLedger: WorkLedgerView().id(model.connectionGeneration)
+                            case .persona: PersonaView().id(model.connectionGeneration)
                             case .groupContext: GroupContextView().id(model.connectionGeneration)
                             case .samPolicy: SAMPolicyView().id(model.connectionGeneration)
                             case .memoryModels: MemoryModelsView().id(model.connectionGeneration)

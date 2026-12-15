@@ -76,10 +76,11 @@ class SessionContext:
     memory_envelope: dict = field(default_factory=dict)
 
 
-def personal_reply_instructions(name: str) -> str:
+def personal_reply_instructions(name: str, *, structured: bool = False) -> str:
+    output = '将正文放在 JSON 的 text 字段中。' if structured else '直接输出可发送的正文。'
     return (
         f"你受账号本人授权，为{name}起草本群回复；回复将由程序以其个人账号发送。\n"
-        "按账号本人的第一人称自然、简洁地回应群友，直接输出可发送的正文。"
+        f"按账号本人的第一人称自然、简洁地回应群友，{output}"
         "可以回应日常聊天，不加机器人名、助手署名或代拟说明。"
         "不得虚构本人的经历、位置、日程、意愿或已完成的行动；信息不足就自然询问，"
         "不得擅自替本人承诺。被直接问及是否自动回复时如实说明。\n"

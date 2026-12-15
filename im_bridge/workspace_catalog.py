@@ -146,7 +146,7 @@ def change(db, selected, operation, path, root=""):
     return selected.model_copy(update={"path": current, "revision": revision})
 
 
-def discover(rows, root):
+def discover(rows, root, *, allowed=None):
     """Bounded, user-initiated directory scan. Never invoke git or descend into symlinks."""
     ignored = {"node_modules", "vendor", "dist", "build", "__pycache__", "target", "venv", "Pods"}
     candidates, pending = [], deque([Path(root)])
@@ -165,6 +165,9 @@ def discover(rows, root):
                     if child.name.startswith(".") or child.name in ignored or not child.is_dir(follow_symlinks=False):
                         continue
                     path = Path(child.path)
+                    if allowed is not None and not allowed(str(path)):
+                        partial = True
+                        continue
                     entry = rows.get(str(path))
                     if entry and (entry.root != root or entry.archived):
                         continue

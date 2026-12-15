@@ -66,6 +66,26 @@ class AnswerTests(TestCase):
         self.assertTrue(self.ask("再短一点", "now").inline_only)
         self.assertIn("排班", str(self.flash.call_args))
 
+    def test_conversational_lead_in_after_two_bad_clarifications(self):
+        self.ask("甲方 项目排期", "first")
+        with patch("im_bridge.answer_followup.route", return_value=None):
+            self.assertEqual(self.ask("帮我看看上一条在说啥", "old1").text, ASK_SCOPE)
+            self.assertEqual(self.ask("你说呢", "old2").text, ASK_SCOPE)
+        self.assertTrue(self.ask("帮我看看，这个文件打不开，给我一个简短的总结", "now").inline_only)
+        self.assertIn("排班", str(self.flash.call_args))
+        self.http.assert_called_once()
+
+    def test_semantic_edit_classifies_only_question(self):
+        self.ask("甲方 项目排期", "first")
+        self.classify.reset_mock()
+        self.classify.return_value = {"edit": "summary"}
+        self.assertTrue(self.ask("帮我看看上一条到底在说啥", "now").inline_only)
+        self.assertNotIn("排班", str(self.classify.call_args))
+        self.assertIn("排班", str(self.flash.call_args))
+        self.assertNotIn("tools", self.flash.call_args.kwargs)
+        self.http.assert_called_once()
+        self.codex.assert_not_called()
+
     def test_inline_redelivery_no_model(self):
         earlier = self.ask("目前有哪些项目？", "list")
         self.flash.reset_mock()

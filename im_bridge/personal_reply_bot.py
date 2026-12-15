@@ -142,7 +142,9 @@ class PersonalReplyBot(DingTalkBot):
                     raise RuntimeError("个人回复发送失败或状态不明，请核对后处理；不会自动重发")
                 logger.info("Personal reply send request accepted")
         try:
-            return dispatch_reply(self.router, msg, deliver, on_accepted=lambda: self._acknowledge(msg))
+            routing = getattr(self.router, "agent_routing", None)
+            acknowledge = None if getattr(routing, "loop", None) else lambda: self._acknowledge(msg)
+            return dispatch_reply(self.router, msg, deliver, on_accepted=acknowledge)
         except Exception:
             if deep_mode:
                 with self._seen_lock:

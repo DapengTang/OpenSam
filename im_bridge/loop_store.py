@@ -98,7 +98,7 @@ class LoopStore:
                 if refs:
                     user["images"] = list(refs)
                     image_catalog.update(refs)
-                messages.append((user, {"role": "assistant", "content": answer}))
+                messages.append((user, {"role": "assistant", "content": answer}) if answer else (user,))
                 size += cost
         return [entry for pair in reversed(messages) for entry in pair]
 

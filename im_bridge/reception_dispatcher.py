@@ -101,6 +101,8 @@ def dispatch_reply(router, message, deliver, *, on_accepted=None):
         message = replace(message, durable_reply=True)
     def process():
         reply = router.process(message, on_accepted=on_accepted) if on_accepted else router.process(message)
+        if getattr(reply, "status", "") == "silent":
+            return
         if runtime is not None and runtime.owns(message):
             runtime.wake()
             return "queued_for_delivery"

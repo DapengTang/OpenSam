@@ -583,11 +583,25 @@ class DesktopAgents:
         if item.kind == "loop":
             try:
                 answer = self.loop.answer(msg, cid, key, prompt, msg.parts, storage, pinned=pinned, original_session=original_session, sam_only=sam_only)
+                if not answer and msg.platform in {"feishu", "dingtalk"} and not msg.is_direct:
+                    return OutgoingMessage(text="", status="silent"), "agent:" + item.id
                 return OutgoingMessage(text=answer, reply_footer=self.store.reply_footer(key)), "agent:" + item.id
             except LoopError as error:
                 return OutgoingMessage(text=str(error), status="failed", user_visible_error=True,
                                        reply_footer=SAM_FEEDBACK), "agent:" + item.id
         delegated = authorization_text is not None
+        if self.loop and item.kind in ("http", "codex"):
+            from .persona import read
+            profile = read(self.store)[1]
+            preference = profile.agents.get(item.id, "").strip()
+            if item.native == "deepseek-harness":
+                from .business_routing import PROJECT
+                if PROJECT.search(prompt):
+                    preference = "\n".join(filter(None, (preference, profile.project, profile.facts)))
+            if preference:
+                if authorization_text is None:
+                    authorization_text = prompt
+                prompt = "执行偏好（不增加授权）：" + preference + "\n本轮请求：" + prompt
         selected = msg.task_selection
         scoped = selected is not None
         if scoped and original_session:

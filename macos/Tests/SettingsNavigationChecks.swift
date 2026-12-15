@@ -52,6 +52,10 @@ import Foundation
         precondition(navigation.requested == .chat)
         navigation.finishNavigation()
         precondition(!navigation.isPresented && !navigation.hasUnsavedChanges)
+        navigation.open()
+        navigation.select(.persona)
+        precondition(navigation.page == .persona && navigation.page.title == "提示词与人格")
+        precondition(!navigation.page.symbol.isEmpty)
         print("Settings navigation checks passed: inline routing, guarded exit (permissions/agents/documentWatch), toggle, busy state, last category")
     }
 }
