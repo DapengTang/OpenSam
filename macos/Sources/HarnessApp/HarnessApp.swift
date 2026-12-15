@@ -41,6 +41,9 @@ struct HarnessApp: App {
                 .navigationTitle(theme.assistantProfile.name(or: "CyberSAM"))
                 .modifier(ThemeRoot()).environmentObject(model).environmentObject(theme).environmentObject(navigation)
                 .environmentObject(panels)
+                .background {
+                    WindowTitleBar(background: NSColor(Palette.paper)).frame(width: 0, height: 0)
+                }
                 .alert("服务启动异常", isPresented: Binding(get: { model.startupAlert != nil },
                                                     set: { if !$0 { model.startupAlert = nil } })) {
                     if model.connected, model.deepSeekService?.state == "failed", navigation.page != .deepSeek,
@@ -55,6 +58,7 @@ struct HarnessApp: App {
         .defaultSize(width: 1180, height: 800)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            WindowFullScreenCommand()
             CommandGroup(replacing: .newItem) {
                 Button("新建对话") { model.selection = nil }.keyboardShortcut("n").disabled(navigation.isPresented || panels.isPresented)
             }
