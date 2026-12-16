@@ -178,6 +178,9 @@ final class DesktopModel: ObservableObject {
             req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         }
         req.timeoutInterval = path == "/bridge/restart" ? 30 : path.hasPrefix("/directory/") ? 40 : path == "/health" ? 1 : (method == "POST" && path.hasSuffix("/messages") ? (asyncTurnsAvailable ? 65 : 660) : 10)
+        if method == "POST" && path.hasSuffix("/messages") {
+            req.setValue("respond-async", forHTTPHeaderField: "Prefer")
+        }
         if let timeout { req.timeoutInterval = timeout }
         req.setValue(token, forHTTPHeaderField: "X-Desktop-Token")
         req.setValue(method == "PUT" && path.contains("/archives/") ? "application/zip" : "application/json", forHTTPHeaderField: "Content-Type")

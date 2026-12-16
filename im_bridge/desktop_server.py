@@ -719,6 +719,13 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         rows = store.messages(cid,keys=keys,oldest=oldest) if keys is None or keys else []
         return {"cursor":token, "reset":keys is None, "messages":decorate(cid,rows,conversation["platform"]) if rows else []}
 
+    pending_sends = set()
+
+    def release_send(task):
+        pending_sends.discard(task)
+        if not task.cancelled():
+            task.exception()  # A failed delivery is recorded by DesktopAgents in the original chat.
+
     @app.post("/conversations/{cid}/messages")
     async def chat(cid: str, request: Request, include_reply: bool = False):
         started = time.monotonic()
@@ -754,9 +761,25 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
                 if len(text) > 50000 or not (text.strip() or any(p["type"] != "text" for p in parts)):
                     raise HTTPException(422, "请输入有效长度的文字或添加图片。")
                 message_id = body.client_message_id or uuid.uuid4().hex
-                await run_in_threadpool(desktop_agents.send, cid, conversation["session_id"], text,
-                                        message_id, parts, storage,
-                                        bound_session=conversation["session_id"] if conversation["platform"] != "desktop" else "")
+                args = (cid, conversation["session_id"], text, message_id, parts, storage)
+                if (conversation["platform"] == "desktop" and body.client_message_id and not include_reply
+                        and request.headers.get("prefer") == "respond-async"):
+                    # Signal only after durable message + execution admission. Do not tie a running
+                    # Harness task to a URLSession deadline or a disconnected HTTP client.
+                    loop = asyncio.get_running_loop()
+                    admitted = loop.create_future()
+                    def notify():
+                        loop.call_soon_threadsafe(admitted.set_result, True)
+                    send = asyncio.create_task(run_in_threadpool(desktop_agents.send, *args, admitted=notify))
+                    pending_sends.add(send)
+                    send.add_done_callback(release_send)
+                    await asyncio.wait((send, admitted), return_when=asyncio.FIRST_COMPLETED)
+                    if not send.done():
+                        return JSONResponse({"saved": True, "client_message_id": message_id}, status_code=202)
+                    await send
+                else:
+                    await run_in_threadpool(desktop_agents.send, *args,
+                                            bound_session=conversation["session_id"] if conversation["platform"] != "desktop" else "")
             except AttachmentError as error:
                 raise HTTPException(error.http_status, str(error)) from None
             if include_reply:

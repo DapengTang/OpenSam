@@ -8,7 +8,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import replace
 
-from . import persona, workspace_facts, ai_knowledge, sam_policy, group_context, answer_followup
+from . import harness_topics, persona, workspace_facts, ai_knowledge, sam_policy, group_context, answer_followup
 from .private_assignment import SEPARATE_QUESTION, TaskDelegations, private_assignment, private_entry
 from .deepseek_provider import FLASH, PRO, DeepSeekProvider, LoopError
 from .loop_intake import CANCEL, NEW_TOPIC, needs_direct_triage, HANDOFF_SYSTEM, INTAKE_SPECS, INTAKE_SYSTEM, TaskIntake
@@ -126,6 +126,11 @@ class AgentLoop:
                     answer = recall(self.routes.store, msg, text)
                 return LoopRoute(actor, answer, "command", entry=entry,
                                  project_query=text if msg.platform == "feishu" or ding_task else "")
+            control = text.split(maxsplit=2)
+            if control[:1] == ["/harness"] or control[:2] in (["/topic", "resume"], ["/topic", "status"]):
+                if (not self.topics or not private or board_assignment or reply_as or target_session or
+                        msg.platform != "desktop" or text != msg.text.strip() or len(text) > 50000):
+                    raise LoopError("此命令仅支持已开启主题路由的本人桌面会话。")
             route = self._route if board_assignment else self._route_topics
             plan = route(msg, cid, source, text=body, storage=storage, reply_as=reply_as,
                          command=command, target_session=target_session, read_scope=read_scope,
@@ -146,7 +151,7 @@ class AgentLoop:
         body = msg.text.strip() if text is None else text.strip()
         context = dict(storage=storage, reply_as=reply_as, command=command, target_session=target_session)
         private = msg.is_direct and msg.platform in {"desktop", "feishu", "dingtalk", "weixin"} and read_scope is None
-        if (private and msg.platform != "weixin" and source and cid and msg.sender_id
+        if (private and not body.startswith("/") and msg.platform != "weixin" and source and cid and msg.sender_id
                 and not (reply_as or target_session or msg.local_files or msg.attachment_error)
                 and (not msg.history_conversation_id or (msg.platform == "desktop" and msg.history_conversation_id == cid))
                 and msg.msg_type == "text" and all(part["type"] == "text" for part in msg.parts)):
@@ -168,7 +173,7 @@ class AgentLoop:
             builtin = next((a for a in agents if a.kind == "loop"), None)
             owner = verified_owner(self.routes.config, msg)
             topic_command = body.split(maxsplit=1)[0] == "/topic"
-            if CONTROL.match(body) and not topic_command:
+            if CONTROL.match(body) and not topic_command and body.split(maxsplit=1)[0] != "/harness":
                 return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)
             if private:
                 selection = self.tasks.select(msg, cid, source, body, owner=owner)
@@ -182,8 +187,24 @@ class AgentLoop:
                                            msg.shared_view["epochs"])
                     msg.topic_audience = audience
                     body = selection.text
+            control = harness_topics.route(self, msg, cid, source, body, agents, owner)
+            if control:
+                return control
             if topic_command:
                 return LoopRoute(builtin or agents[0], self.topics.command(msg, cid, body, owner, agents), "command")
+            if owner and msg.platform == "desktop" and body.rstrip("。！! ") in ("继续", "继续执行", "接着执行"):
+                with self.routes.store.connect() as db:
+                    pending = db.execute("""SELECT DISTINCT j.topic FROM topic_jobs j
+                        LEFT JOIN harness_receipts r USING(source)
+                        WHERE audience=? AND actor=? AND state IN ('review','queued','running')
+                        AND (r.source IS NOT NULL OR agent='deepseek-harness')""",
+                        (self.topics.audience(msg, cid), msg.sender_id)).fetchall()
+                if pending:
+                    if len(pending) > 1:
+                        return LoopRoute(agents[0], "多个主题未结束。请用 /topic list 核对，再用 /topic status 主题编号。", "command")
+                    row = harness_topics.lookup(self.routes.store, self.topics.audience(msg, cid),
+                                                msg.sender_id, pending[0][0][:12])
+                    return LoopRoute(agents[0], harness_topics.status(row), "command")
             decision = self.topics.resolve(msg, cid, source, body, read_scope.selected_quote if comment else "",
                                            self.classifier(self.routes.settings()) if builtin else None, agents)
             if decision.notice:
@@ -198,6 +219,10 @@ class AgentLoop:
             if comment and decision.agent:
                 read_scope = replace(read_scope, previous_target=decision.agent)
             plan = self._route(msg, cid, source, text=decision.request or body, read_scope=read_scope, **context)
+            if (plan.item and plan.item.native == "deepseek-harness" and plan.mode == "chat"
+                    and harness_topics.change_request(plan.prompt)):
+                msg.topic_decision = None
+                return LoopRoute(plan.item, harness_topics.NOTICE, "clarify")
             if plan.item and plan.mode in {"read_only", "chat", "knowledge", "inventory"}:
                 self.check_plan(plan)
                 self.topics.reserve(msg, cid, source, plan.item.id)

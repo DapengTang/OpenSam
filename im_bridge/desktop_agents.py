@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .project_workspace import workspace_choice
 from pathlib import Path
-from .native_clients import APPS, application, execute_native
+from .native_clients import application, execute_native
 from .component_setup import key_store, sam_connection
 from .entry_permissions import EntryPermissions
 from .agent_base import SessionContext, personal_reply_instructions
@@ -483,15 +483,15 @@ class DesktopAgents:
             raise HTTPException(502, "Agent 未返回可展示的文本。")
         return result.text.strip()
 
-    def send(self, cid, original_session, text, key, parts=None, storage=None, *, bound_session="", entry="desktop", assignment=None):
+    def send(self, cid, original_session, text, key, parts=None, storage=None, *, bound_session="", entry="desktop", assignment=None, admitted=None):
         with self.permissions.using(entry):
             if not self.loop:
                 with self.permissions.request(entry, text, self) as body:
                     return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session,
                                       routing_text=body, assignment=assignment)
-            return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session, assignment=assignment)
+            return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session, assignment=assignment, admitted=admitted)
 
-    def _send(self, cid, original_session, text, key, parts, storage, *, bound_session, routing_text=None, assignment=None):
+    def _send(self, cid, original_session, text, key, parts, storage, *, bound_session, routing_text=None, assignment=None, admitted=None):
         with self.store.path.with_suffix(".execution.lock").open("a") as lock:
             try:
                 shared = assignment and assignment[0].kind == "codex"
@@ -553,6 +553,8 @@ class DesktopAgents:
                     if parts:
                         storage.bind(cid, message_key, parts)
                     if self.loop:
+                        if admitted and msg.topic_decision and item.native == "deepseek-harness" and plan.mode == "chat":
+                            admitted()
                         native = None
                         if bound_session:
                             def native(prompt, session):
@@ -589,6 +591,10 @@ class DesktopAgents:
             except LoopError as error:
                 return OutgoingMessage(text=str(error), status="failed", user_visible_error=True,
                                        reply_footer=SAM_FEEDBACK), "agent:" + item.id
+        if item.native == "deepseek-harness" and not msg.topic_decision:
+            from . import harness_topics
+            if harness_topics.change_request(prompt):
+                return OutgoingMessage(text=harness_topics.NOTICE, reply_footer=SAM_FEEDBACK), "agent:" + item.id
         delegated = authorization_text is not None
         if self.loop and item.kind in ("http", "codex"):
             from .persona import read
@@ -689,7 +695,9 @@ class DesktopAgents:
                 backend += ":" + hashlib.sha256(msg.sender_id.encode()).hexdigest()[:16]
             if managed and not scoped:
                 backend += ":private-v2"
-            if scoped:
+            # Scoped Harness recovery transfers the old claim atomically with its receipt.
+            if scoped and not (item.native == "deepseek-harness" and msg.topic_decision
+                               and msg.topic_decision.resume_source):
                 self.loop.tasks.claim(key,backend)
             context = SessionContext(session_id=backend if group else cid, native_session_id=self.native_thread(cid, backend) if reuse else "")
             if scoped:
@@ -698,7 +706,11 @@ class DesktopAgents:
                 authority = selected or memory.inbox(cid,msg.task_scope_actor or msg.sender_id)
                 context.memory_envelope = (private_envelope(authority,key,instance if reuse else key,msg.shared_view.get("versions",[0,0]))
                                            if scoped or reuse else memory.ephemeral())
-            if item.native:
+            if item.native == "deepseek-harness":
+                from . import harness_topics
+                result = harness_topics.execute(execute_native, item, self.store, msg, cid, key, workspace,
+                                                backend, prompt, context.native_session_id, reuse)
+            elif item.native:
                 result = execute_native(item, self.store, workspace.path, prompt, context.native_session_id)
             else:
                 client = HTTPAgentClient(self.http_config(item))
@@ -733,7 +745,7 @@ class DesktopAgents:
                 thread = result.native_session_id or context.native_session_id
                 session = codex_session(codex_config, thread,
                                         registered_title if thread == context.native_session_id else "")
-            reply_only = (item.kind == "http" and result.task_completed is not True) or result.awaiting_confirmation
+            reply_only = item.native == "deepseek-harness" or (item.kind == "http" and result.task_completed is not True) or result.awaiting_confirmation
             footer = credit(item.name, session, reply_only=reply_only or result.text.rstrip().endswith(("？", "?")))
         return OutgoingMessage(text=result.text, reply_footer=footer), sender
 

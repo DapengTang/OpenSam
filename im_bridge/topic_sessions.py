@@ -54,6 +54,8 @@ class Decision:
     request: str = ""
     dependency: str = ""
     epoch: int = 0
+    resume_source: str = ""
+    write: bool = False
 
     @property
     def binding(self):
@@ -82,6 +84,10 @@ class TopicSessions:
                     agent TEXT NOT NULL,question TEXT NOT NULL,dependency TEXT NOT NULL,
                     state TEXT NOT NULL,created REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS topic_job_queue ON topic_jobs(topic,agent,state,seq);
+                CREATE TABLE IF NOT EXISTS harness_receipts(
+                    source TEXT PRIMARY KEY, backend TEXT NOT NULL, sid TEXT NOT NULL,
+                    mode TEXT NOT NULL, issue TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS harness_receipt_sid ON harness_receipts(sid);
                 CREATE TABLE IF NOT EXISTS topic_epochs(audience TEXT,topic TEXT,epoch INTEGER NOT NULL,
                     PRIMARY KEY(audience,topic));
                 CREATE TABLE IF NOT EXISTS topic_quarantine(
@@ -435,18 +441,21 @@ class TopicSessions:
             job = db.execute(
                 "SELECT * FROM topic_jobs WHERE source=?", (source,)
             ).fetchone()
+        resume = msg.topic_decision.resume_source
         deadline = time.monotonic() + 600
         while True:
             with self.store.connect() as db:
                 earlier = db.execute(
-                    """SELECT state FROM topic_jobs WHERE topic=? AND agent=? AND seq<?
+                    """SELECT state FROM topic_jobs WHERE topic=? AND agent=? AND seq<? AND source<>?
                     AND state IN ('queued','running','review') ORDER BY seq LIMIT 1""",
-                    (job["topic"], agent, job["seq"]),
+                    (job["topic"], agent, job["seq"], resume),
                 ).fetchone()
             if not earlier:
                 break
             if earlier[0] == "review" or time.monotonic() > deadline:
                 self.set_state(source, "cancelled")
+                if msg.platform == "desktop":
+                    raise LoopError(f"前一轮尚未确认，本轮未派单。请用 /topic status {job['topic'][:12]} 核对。")
                 raise LoopError("前一轮尚未确认。请核对执行记录后再续接。")
             time.sleep(0.08)
         with self.lock((job["topic"], agent)):
@@ -475,7 +484,12 @@ class TopicSessions:
                 self.assert_current(source)
                 yield
             except BaseException:
-                self.set_state(source, "review")
+                # A rejected recovery must not shadow the original receipt.
+                with self.store.connect() as db:
+                    db.execute("""UPDATE topic_jobs SET state=CASE WHEN EXISTS(
+                        SELECT 1 FROM topic_jobs WHERE source=? AND state='review')
+                        THEN 'cancelled' ELSE 'review' END WHERE source=? AND state='running'""",
+                        (resume, source))
                 raise
 
     def assert_current(self, source):

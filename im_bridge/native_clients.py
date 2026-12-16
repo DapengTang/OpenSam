@@ -1,12 +1,9 @@
 """Run the two local desktop integrations using their existing login."""
-import json
 import os
 from pathlib import Path
 import plistlib
-import re
-import subprocess
 
-from . import project_trae
+from . import harness_runner, project_trae
 from .agent_base import AgentResult
 from .deepseek_credentials import LoopError
 
@@ -42,8 +39,10 @@ def helper_path():
     raise LoopError("请使用包含 TRAE 桌面助手的 OpenSam App 启动服务。")
 
 
-def execute_native(item, store, workspace, prompt, native_id=""):
+def execute_native(item, store, workspace, prompt, native_id="", *, write=False, on_session=None):
     app = application(item)
+    if write and (item.native != DSH or not workspace or native_id):
+        raise LoopError("写入要求使用已选择的工作区和独立的新会话。")
     if not workspace and item.native == DSH:
         default = store.path.parent / "opensam-dsh-workspace"
         default.mkdir(mode=0o700, exist_ok=True)
@@ -65,17 +64,7 @@ def execute_native(item, store, workspace, prompt, native_id=""):
     args = [str(cli), "--profile", item.profile or "headless", "--patch", str(Path(__file__).with_name("dsh-account.yml"))]
     if native_id:
         args.extend(["--session-id", native_id])
-    args.extend(["--permission-mode", "read-only", "--approval-policy", "never", "--json", "-"])
+    args.extend(["--permission-mode", "workspace-write" if write else "read-only", "--approval-policy", "never", "--json", "-"])
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "USER") if k in os.environ}
-    try:
-        proc = subprocess.run(args, cwd=root, input=prompt, text=True, capture_output=True, timeout=115,
-                              env={**env, "DSH_TELEMETRY_DISABLED": "1"})
-        events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        final = next(event for event in reversed(events) if event.get("type") == "final")
-        sid = final.get("sessionId", "")
-        if (proc.returncode or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", sid) or native_id and sid != native_id
-                or final.get("reason", {}).get("kind") != "completed" or not isinstance(final.get("text"), str)):
-            raise ValueError
-        return AgentResult(True, text=final["text"], native_session_id=sid, task_completed=True)
-    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError, StopIteration):
-        raise LoopError("DeepSeek Harness 未完成请求。请检查客户端登录、profile 和模型权限。") from None
+    env["DSH_TELEMETRY_DISABLED"] = "1"
+    return harness_runner.run(args, root, env, prompt, native_id, on_session=on_session, write=write)
