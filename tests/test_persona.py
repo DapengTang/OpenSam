@@ -123,6 +123,30 @@ class PersonaTests(unittest.TestCase):
             prompt, _ = groups.GroupTests.send(self, "水的沸点是多少", "third", "C")
             self.assertNotIn("第一个故事", prompt)
 
+    def test_personal_retry_outcome_and_duplicate_event(self):
+        from im_bridge.personal_reply_bot import AT_EVENT, PersonalReplyBot
+
+        rule = PersonalReplyRule("group", "group", "corp:owner", "owner", "本人", "open-owner")
+        self.cfg.dingtalk.personal_reply_rules = [rule]
+        self.router.channel_status = Mock()
+        bot = PersonalReplyBot(self.cfg.dingtalk, self.router, str(self.dir), [rule])
+        bot._verify_owner = Mock()
+        bot._dws_run = Mock(return_value=(0, '{"success":true}', ""))
+        event = dict(type=AT_EVENT, conversation_id="group", message_id="one",
+                     sender_open_dingtalk_id="friend", content="哪个页面？")
+        draft = {"content": '{"action":"reply","personal_claim":false,"text":"设置页"}'}
+        self.flash.side_effect = [{"content": ""}, draft, {"content": "oops"}, {"content": '{"safe":true}'}]
+        bot._handle_event(event)
+        bot._handle_event(event)
+        self.assertEqual(self.flash.call_count, 4)
+        bot._dws_run.assert_called_once()
+        self.assertIn("+messages-reply", bot._dws_run.call_args.args[0])
+        self.router.channel_status.activity.assert_not_called()
+        self.flash.side_effect = [draft, {"content": ""}, {"content": "[]"}]
+        bot._handle_event(dict(event, message_id="two"))
+        bot._dws_run.assert_called_once()
+        self.router.channel_status.activity.assert_called_once_with(bot.status_key, result="reply_failed")
+
     def test_personal_no_send(self):
         rule = PersonalReplyRule(
             "group", "group", "corp:owner", "owner", "本人", "open-owner"

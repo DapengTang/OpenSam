@@ -1,13 +1,14 @@
 """Versioned local writing preferences. No credentials, grants or executable actions."""
 
 import json
+import logging
 import time
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .deepseek_provider import LoopError
+from .deepseek_provider import LoopError, ReplyFormatError
 from .sam_policy import sensitive
 
 Text = Annotated[str, StringConstraints(max_length=1400)]
@@ -98,24 +99,48 @@ def personal_text(value):
     if value.get("action") == "silent" or value.get("personal_claim") is True:
         return ""
     text = value.get("text")
+    if isinstance(text, str) and sensitive(text):
+        raise LoopError("代回复含有敏感内容，未发送。")
     if (
         value.get("action") not in ("reply", "clarify")
         or value.get("personal_claim") is not False
         or not isinstance(text, str)
         or not text.strip()
-        or sensitive(text)
     ):
-        raise LoopError("代回复的内容或事实标记无法核实，未发送。")
+        raise ReplyFormatError("代回复的内容或事实标记无法核实，未发送。")
     return text.strip()
 
 
+def _review_result(value):
+    if not isinstance(value.get("safe"), bool):
+        raise ReplyFormatError("缺少明确的审核结论。")
+    return value["safe"]
+
+
+def _personal_stage(provider, model, messages, deadline, stage, validate):
+    # Retry only malformed completions. Never replay tools, delivery, or a veto.
+    for attempt in range(2):
+        try:
+            return validate(provider.json_reply(model, messages, deadline))
+        except ReplyFormatError:
+            if attempt or time.monotonic() >= deadline:
+                raise LoopError(f"代回复{stage}阶段返回格式无效，未向群内发送。") from None
+            logging.getLogger(__name__).warning("代回复%s格式无效，仅重试本阶段一次", stage)
+            system = dict(messages[0])
+            system["content"] += (
+                "\n上次输出格式无效。仅输出符合上述字段要求的 JSON 对象，"
+                "布尔值用 true 或 false，不附解释或代码围栏。保留原有安全限制。"
+            )
+            messages = [system, *messages[1:]]
+
+
 def checked_personal(provider, model, messages, deadline):
-    text = personal_text(provider.json_reply(model, messages, deadline))
+    text = _personal_stage(provider, model, messages, deadline, "生成", personal_text)
     if not text:
         return ""
     # The reviewer never sees the sender's assumptions, earlier drafts or user preferences.
-    review = provider.json_reply(
-        model,
+    safe = _personal_stage(
+        provider, model,
         [
             {
                 "role": "system",
@@ -125,9 +150,9 @@ def checked_personal(provider, model, messages, deadline):
             },
             {"role": "user", "content": text},
         ],
-        deadline,
+        deadline, "审核", _review_result,
     )
-    return text if review.get("safe") is True else ""
+    return text if safe else ""
 
 
 def mount(app, store, routes):

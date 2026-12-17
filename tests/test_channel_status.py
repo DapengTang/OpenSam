@@ -18,6 +18,18 @@ class ChannelStatusTests(unittest.TestCase):
         self.status = ChannelStatus(self.tmp.name)
         self.addCleanup(self.status.close)
 
+    def test_personal_failure_is_independent_of_stream_and_process_scoped(self):
+        key = "dingtalk-personal:sample"
+        self.status.set(key, "online", "ready")
+        self.status.activity(key, result="reply_failed")
+        self.status.set("dingtalk", "online", "ok")
+        stream, _, personal = read_channels(self.tmp.name, [os.getpid()])
+        self.assertEqual(stream["state"], "online")
+        self.assertEqual(personal["platform"], key)
+        self.assertEqual(personal["result"], "reply_failed")
+        self.assertGreater(personal["result_at"], 0)
+        self.assertEqual(len(read_channels(self.tmp.name, [])), 2)
+
     def test_current_identity_and_freshness_required(self):
         self.status.set('dingtalk', 'online', 'connected')
         self.assertEqual(read_channels(self.tmp.name, [os.getpid()])[0]['state'], 'online')

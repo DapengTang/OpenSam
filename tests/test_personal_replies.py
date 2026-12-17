@@ -96,10 +96,12 @@ class PersonalRepliesTests(unittest.TestCase):
         self.agent.execute.assert_not_called()
 
     def test_failed_generation_does_not_send_internal_error(self):
+        self.router.channel_status = Mock()
         self.agent.execute.side_effect = None
         self.agent.execute.return_value = AgentResult(False, error="internal failure")
         self.bot._handle_event(self.event())
         self.assertEqual([call.args[0][1] for call in self.bot._dws_run.call_args_list], ["+messages-add-emoji"])
+        self.router.channel_status.activity.assert_called_once_with(self.bot.status_key, result="reply_failed")
 
     def test_visible_local_diagnostics_are_never_sent_as_owner(self):
         self.bot._acknowledge = Mock()
@@ -164,6 +166,7 @@ class PersonalRepliesTests(unittest.TestCase):
         self.assertEqual([call.args[0][1] for call in self.bot._dws_run.call_args_list], ["+messages-add-emoji"])
 
     def test_failed_or_unknown_send_is_not_retried(self):
+        self.router.channel_status = Mock()
         for result in [{"success": False}, {"success": True, "result": {"success": False}},
                        {"unrecognized": True}, [], {}, {"failedCount": 1}]:
             self.assertFalse(self.bot._send_accepted(result))
@@ -174,6 +177,7 @@ class PersonalRepliesTests(unittest.TestCase):
         self.bot._handle_event(self.event())
         self.assertEqual([call.args[0][1] for call in self.bot._dws_run.call_args_list],
                          ["+messages-add-emoji", "+messages-reply"])
+        self.router.channel_status.activity.assert_called_once_with(self.bot.status_key, result="delivery_unconfirmed")
 
     def test_acknowledgement_targets_original_message_before_agent(self):
         def generate(*args, **kwargs):

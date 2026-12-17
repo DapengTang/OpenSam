@@ -244,7 +244,13 @@ struct ChannelHealth: Codable, Identifiable, Equatable {
     let detail: String
     let changed_at: Double
     var id: String { platform }
-    var name: String { platform == "dingtalk" ? "钉钉" : platform == "weixin" ? "微信" : "飞书" }
+    var result: String? = nil
+    var result_at: Double? = nil
+    var isPersonal: Bool { platform.hasPrefix("dingtalk-personal:") }
+    var name: String {
+        if isPersonal { return "钉钉个人 @订阅" }
+        return platform == "dingtalk" ? "钉钉" : platform == "weixin" ? "微信" : "飞书"
+    }
     var label: String {
         switch state {
         case "online": return "在线"
@@ -270,6 +276,26 @@ struct BridgeStatus: Codable, Equatable {
         if failed { return "平台连接异常" }
         if online { return (channels ?? []).filter { $0.state == "online" }.map { $0.name + "在线" }.joined(separator: " · ") }
         return "平台连接待确认"
+    }
+}
+extension BridgeStatus {
+    var dingTalkIssue: DesktopNotice? {
+        guard running || hasExternal else { return nil }
+        let rows = (channels ?? []).filter { $0.platform == "dingtalk" || $0.isPersonal }
+        let issues = rows.filter { $0.state == "failed" || $0.state == "stopped" }
+        if !issues.isEmpty {
+            return DesktopNotice(title: "钉钉接收异常", detail: issues.map {
+                "\($0.name)\($0.label)，请在服务设置中核对连接。"
+            }.joined(separator: "\n"))
+        }
+        return nil
+    }
+
+    var lastPersonalFailure: ChannelHealth? {
+        (channels ?? []).filter {
+            $0.isPersonal && $0.result_at != nil &&
+                ($0.result == "reply_failed" || $0.result == "delivery_unconfirmed")
+        }.max { ($0.result_at ?? 0) < ($1.result_at ?? 0) }
     }
 }
 struct Health: Codable { let version: String; let session_enabled: Bool; let dingtalk_stream: Bool }

@@ -80,7 +80,8 @@ final class DesktopModel: ObservableObject {
     @Published var sending = false
     @Published var sendingConversation: String?
     @Published var controlling = false
-    private enum ReadSource: CaseIterable { case older, messages, bridge }
+    private enum ReadSource: CaseIterable { case older, messages, bridge, dingTalk, personalReply }
+    private var lastPersonalFailureAt: Double = 0
     private struct ReadFailure {
         let notice: DesktopNotice
         var dismissed = false
@@ -471,6 +472,20 @@ final class DesktopModel: ObservableObject {
             let value: BridgeStatus = try await request("/bridge")
             guard current() else { return }
             if bridge != value { bridge = value }
+            if let issue = value.dingTalkIssue {
+                recordReadFailure(issue, for: .dingTalk)
+            } else {
+                clearReadFailure(.dingTalk)
+            }
+            if let failure = value.lastPersonalFailure, let at = failure.result_at, at > lastPersonalFailureAt {
+                lastPersonalFailureAt = at
+                let when = Date(timeIntervalSince1970: at).formatted(date: .abbreviated, time: .standard)
+                let detail = failure.result == "reply_failed"
+                    ? "代回复处理失败，未发到群里。请查看对应钉钉会话。"
+                    : "代回复送达情况未知，请先核对原群消息，避免重复回复。"
+                recordReadFailure(DesktopNotice(title: "钉钉个人代回复需要核对", detail: when + " · " + detail),
+                                  for: .personalReply, requested: true)
+            }
             if let rows = value.services {
                 let issues = rows.filter { $0.state == "failed" }.map { "\($0.name)：\($0.detail)" }.joined(separator: "\n")
                 if issues != reportedServices {

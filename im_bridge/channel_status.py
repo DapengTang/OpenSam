@@ -94,7 +94,8 @@ def read_channels(workspace, pids):
                for p in ('dingtalk', 'feishu')]
     data = read_snapshot(workspace, pids)
     rows = {c['platform']: c for c in data.get('channels', [])}
-    return [rows.get(row['platform'], row) for row in unknown]
+    standard = [rows.get(row['platform'], row) for row in unknown]
+    return standard + [rows[key] for key in sorted(rows) if key.startswith('dingtalk-personal:')]
 
 
 def read_snapshot(workspace, pids):

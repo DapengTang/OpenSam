@@ -117,7 +117,23 @@ class PersonalReplyBot(DingTalkBot):
             attachment_loader=(dws_message_loader(self, msg_id, rule.conversation_id, text)
                                if deep_mode else None))
         from .reception_dispatcher import dispatch_reply
+        def report_failure(code):
+            status = getattr(self.router, "channel_status", None)
+            if status:
+                status.activity(self.status_key, result=code)
+
         def deliver(response):
+            if response.status == "failed" and response.text not in _PUBLIC_ATTACHMENT_NOTICES:
+                report_failure("reply_failed")
+                return False
+            try:
+                return send(response)
+            except Exception:
+                # Delivery may be partial. Alert locally without resending any chunk.
+                report_failure("delivery_unconfirmed")
+                raise
+
+        def send(response):
             # Failures belong in local history; do not send internal errors as the owner.
             visible_attachment_error = (
                 getattr(response, "user_visible_error", False) is True

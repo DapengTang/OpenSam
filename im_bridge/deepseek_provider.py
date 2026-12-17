@@ -15,6 +15,10 @@ PRO = "deepseek-v4-pro"
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 
 
+class ReplyFormatError(LoopError):
+    """The model returned a completion but its structured content is invalid."""
+
+
 class DeepSeekProvider:
     def __init__(self, store, authorize_model=None):
         self.store = store
@@ -78,7 +82,7 @@ class DeepSeekProvider:
                 raise ValueError
             return value
         except (KeyError, TypeError, ValueError):
-            raise LoopError(f"DeepSeek {model} 返回的数据格式无效，本轮未完成。") from None
+            raise ReplyFormatError(f"DeepSeek {model} 返回的数据格式无效，本轮未完成。") from None
 
     def complete(self, model, messages, deadline, **options):
         if self.authorize_model:
