@@ -381,8 +381,8 @@ with store.lock('chat-a') as lock:
             with self.assertRaises(CheckpointError):
                 validate_public_result(result)
 
-    @unittest.skipUnless(importlib.util.find_spec("deepagents") and importlib.util.find_spec("langchain_openai"),
-                         "Optional Deep Agents SDK required for nested-graph integration")
+    @unittest.skipUnless(importlib.util.find_spec("im_bridge.deep_agent_client") and importlib.util.find_spec("deepagents") and importlib.util.find_spec("langchain_openai"),
+                         "Optional Deep Agents backend and SDK required for nested-graph integration")
     def test_nested_async_deep_agent_does_not_inherit_outer_sync_checkpointer(self):
         """Exercise the real graph inside run -> sync client -> asyncio.run, no cloud."""
         import httpx

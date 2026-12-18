@@ -275,7 +275,11 @@ class MessageRouter:
         private_topic = bool(self.agent_routing and self.agent_routing.loop and self.agent_routing.loop.topics
                              and msg.platform=="feishu" and msg.is_direct and not target_session_id)
         legacy = legacy and not private_topic
-        lock_context = (self.desktop_store.path.with_suffix(".execution.lock").open("a")
+        suffix = ".execution.lock"
+        if legacy and self.agent_routing and self.agent_routing.loop and self.personal_reply_rule(msg):
+            # Personal built-in calls have independent state per conversation.
+            suffix = f".{self.desktop_store.conversation_id(msg)}.execution.lock"
+        lock_context = (self.desktop_store.path.with_suffix(suffix).open("a")
                         if legacy else nullcontext())
         with lock_context as lock:
             if legacy:

@@ -8,6 +8,7 @@ import subprocess
 import threading
 
 from .dingtalk_bot import DingTalkBot
+from .desktop_store import DesktopStore
 from .message_router import IncomingMessage
 from .reply_attribution import signed_text
 from .reply_delivery import chunks
@@ -58,6 +59,7 @@ class PersonalReplyBot(DingTalkBot):
         self._status("connecting", "正在验证个人回复账号")
         try:
             self._verify_owner()
+            self._check_interrupted()
             # The platform's at-me event is the authoritative mention signal.
             # Other groups are discarded before logging, storage or agent invocation.
             with self._lifecycle_lock:
@@ -73,6 +75,59 @@ class PersonalReplyBot(DingTalkBot):
             self._process.wait()
         finally:
             self._status("stopped" if self._stop.is_set() else "failed", "个人回复接收器已停止")
+
+    def _read_stdout(self, proc, label):
+        # Deep reception already has its own durable admission and dispatcher.
+        if deep_images_enabled(self.router) or len(self.rules) < 2:
+            return super()._read_stdout(proc, label)
+        from .reception_dispatcher import ReceptionDispatcher
+        from concurrent.futures import FIRST_COMPLETED, wait
+        # A completed future may still be in dispatcher cleanup on each worker.
+        dispatcher = ReceptionDispatcher(workers=4, capacity=64 + 4)
+        pending = set()
+
+        def submit(event):
+            group = event.get("conversation_id") if isinstance(event, dict) else None
+            if not isinstance(group, str) or group not in self.rules:
+                return
+            # Backpressure rather than discarding callbacks on saturation.
+            while len(pending) >= 64:
+                _, remaining = wait(pending, return_when=FIRST_COMPLETED)
+                pending.intersection_update(remaining)
+            if self._stop.is_set():
+                return
+            rule = self.rules[group]
+            mid = event.get("message_id")
+            sender = event.get("sender_open_dingtalk_id")
+            if (event.get("type") != AT_EVENT or not isinstance(mid, str) or not mid
+                    or not sender or sender == rule.open_dingtalk_id
+                    or not isinstance(event.get("content"), str) or not event["content"].strip()):
+                return
+            store = getattr(self.router, "desktop_store", None)
+            source = self._prefix(rule) + mid
+            try:
+                if isinstance(store, DesktopStore):
+                    with store.connect() as db:
+                        db.execute("INSERT OR IGNORE INTO personal_delivery VALUES (?, 'queued')", (source,))
+            except Exception:
+                self._report("reply_failed")
+                raise
+
+            def process():
+                try:
+                    self._handle_event(event)
+                    if isinstance(store, DesktopStore):
+                        with store.connect() as db:
+                            db.execute("DELETE FROM personal_delivery WHERE source=? AND state='queued'", (source,))
+                except Exception:
+                    logger.error("Personal reception failed; diagnostics omitted")
+            pending.add(dispatcher.submit(group, process))
+
+        try:
+            super()._read_stdout(proc, label, handle=submit)
+        finally:
+            wait(pending)
+            dispatcher.stop()
 
     def _read_lifecycle(self):
         for line in self._process.stderr:
@@ -91,6 +146,34 @@ class PersonalReplyBot(DingTalkBot):
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 logger.error("Personal reply consumer did not stop within grace period")
+
+    @staticmethod
+    def _prefix(rule):
+        msg = IncomingMessage("dingtalk", "", "text", rule.conversation_id, "",
+                              bot_instance=rule.bot_instance)
+        return DesktopStore.conversation_id(msg) + ":"
+
+    def _report(self, code):
+        status = getattr(self.router, "channel_status", None)
+        if status:
+            status.activity(self.status_key, result=code)
+
+    def _check_interrupted(self):
+        store = getattr(self.router, "desktop_store", None)
+        if not isinstance(store, DesktopStore):
+            return
+        with store.connect() as db:
+            for rule in self.rules.values():
+                prefix = self._prefix(rule) + "*"
+                # Queued identifiers carry no body. A platform redelivery is safe
+                # until receive() creates the durable user row in one transaction.
+                if db.execute("DELETE FROM personal_delivery WHERE source GLOB ? AND state='queued'",
+                              (prefix,)).rowcount:
+                    self._report("reply_failed")
+                if db.execute("""UPDATE personal_delivery SET state='unknown'
+                        WHERE source GLOB ? AND state IN ('received','generated','sending')""",
+                              (prefix,)).rowcount:
+                    self._report("delivery_unconfirmed")
 
     def _handle_event(self, event):
         if not isinstance(event, dict) or event.get("type") != AT_EVENT:
@@ -117,10 +200,16 @@ class PersonalReplyBot(DingTalkBot):
             attachment_loader=(dws_message_loader(self, msg_id, rule.conversation_id, text)
                                if deep_mode else None))
         from .reception_dispatcher import dispatch_reply
+        store = getattr(self.router, "desktop_store", None)
+        tracked = isinstance(store, DesktopStore) and not deep_mode
+        source = self._prefix(rule) + str(msg_id)
+        attempted = False
+        alerted = False
+
         def report_failure(code):
-            status = getattr(self.router, "channel_status", None)
-            if status:
-                status.activity(self.status_key, result=code)
+            nonlocal alerted
+            alerted = True
+            self._report(code)
 
         def deliver(response):
             if response.status == "failed" and response.text not in _PUBLIC_ATTACHMENT_NOTICES:
@@ -134,6 +223,7 @@ class PersonalReplyBot(DingTalkBot):
                 raise
 
         def send(response):
+            nonlocal attempted
             # Failures belong in local history; do not send internal errors as the owner.
             visible_attachment_error = (
                 getattr(response, "user_visible_error", False) is True
@@ -144,7 +234,24 @@ class PersonalReplyBot(DingTalkBot):
                     or contains_private_output(response.text, response.file_paths)):
                 return
             self._verify_owner()
+            if self._stop.is_set() or self.router.personal_reply_rule(msg) != rule:
+                if tracked:
+                    with store.connect() as db:
+                        db.execute("UPDATE personal_delivery SET state='blocked' WHERE source=? AND state='generated'",
+                                   (source,))
+                report_failure("reply_failed")
+                return False
+            if tracked:
+                with store.connect() as db:
+                    # Commit before invoking the platform. Never take over a prior send.
+                    db.execute("INSERT OR IGNORE INTO personal_delivery VALUES (?, 'generated')", (source,))
+                    if not db.execute("UPDATE personal_delivery SET state='sending' "
+                                      "WHERE source=? AND state='generated'", (source,)).rowcount:
+                        return False
+            attempted = True
             for index, part in enumerate(chunks(signed_text(response.text, response.reply_footer))):
+                if self._stop.is_set() or self.router.personal_reply_rule(msg) != rule:
+                    raise RuntimeError("个人回复授权已变化，已停止投递")
                 key = hashlib.sha256(f"{rule.bot_instance}:{rule.conversation_id}:{msg_id}:{index}".encode()).hexdigest()
                 rc, out, _ = self._dws_run([
                     "chat", "+messages-reply", "--as", "user", "--group", rule.conversation_id,
@@ -157,12 +264,24 @@ class PersonalReplyBot(DingTalkBot):
                 if rc or not self._send_accepted(result):
                     raise RuntimeError("个人回复发送失败或状态不明，请核对后处理；不会自动重发")
                 logger.info("Personal reply send request accepted")
+            if tracked:
+                with store.connect() as db:
+                    db.execute("UPDATE personal_delivery SET state='confirmed' WHERE source=? AND state='sending'",
+                               (source,))
+            return True
         try:
             routing = getattr(self.router, "agent_routing", None)
             acknowledge = None if getattr(routing, "loop", None) else lambda: self._acknowledge(msg)
             return dispatch_reply(self.router, msg, deliver, on_accepted=acknowledge)
         except Exception:
-            if deep_mode:
+            if not alerted:
+                report_failure("delivery_unconfirmed" if attempted else "reply_failed")
+            if attempted and tracked:
+                with store.connect() as db:
+                    db.execute("UPDATE personal_delivery SET state='unknown' WHERE source=? AND state='sending'",
+                               (source,))
+            if not attempted:
+                # The durable receive key still rejects any already committed duplicate.
                 with self._seen_lock:
                     try:
                         self._seen_msg_ids.remove(key)

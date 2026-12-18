@@ -35,6 +35,8 @@ class DesktopStore:
                     id TEXT PRIMARY KEY, platform TEXT NOT NULL, bot_instance TEXT NOT NULL,
                     chat_id TEXT NOT NULL, title TEXT NOT NULL, is_direct INTEGER NOT NULL,
                     session_id TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS personal_delivery (
+                    source TEXT PRIMARY KEY, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS chat_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
                     message_key TEXT UNIQUE NOT NULL, role TEXT NOT NULL,
@@ -174,6 +176,9 @@ class DesktopStore:
                 VALUES (?,?,'user',?,?,?,?,?,'received',?)""",
                 (cid, key, msg.sender_id, msg.sender_name, msg.sender_corp_id, msg.text,
                  json.dumps([] if self.config.agent.type.lower() == "deepagents" else msg.local_files), time.time()))
+            if cursor.rowcount and msg.bot_instance.startswith("dws-personal:"):
+                db.execute("""INSERT INTO personal_delivery VALUES (?, 'received')
+                    ON CONFLICT(source) DO UPDATE SET state='received' WHERE state='queued'""", (key,))
         return cid, key, cursor.rowcount == 1
 
     def bind(self, cid, session_id):
@@ -246,6 +251,8 @@ class DesktopStore:
             reply.reply_footer = SAM_FEEDBACK
         with (self.connect() if db is None else nullcontext(db)) as db:
             db.execute("UPDATE chat_messages SET status=? WHERE message_key=?", (status, key))
+            db.execute("UPDATE personal_delivery SET state=? WHERE source=? AND state='received'",
+                       (status, key))
             if reply.text or reply.file_paths:
                 inserted = db.execute("""INSERT OR IGNORE INTO chat_messages
                     (conversation_id,message_key,role,sender_id,sender_name,corp_id,text,files,status,created_at)

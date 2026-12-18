@@ -598,7 +598,8 @@ class AgentLoop:
         if not content:
             raise LoopError("消息中没有可处理的内容。")
         memories = [value["text"] for value in items.values() if value["kind"] == "memory"]
-        history = self.state.history(scope, revision, 16000, exclude_questions=bool(pending and not reply_as))
+        history = self.state.history(scope, revision, 16000, exclude_questions=bool(pending and not reply_as),
+                                     confirmed_only=bool(reply_as))
         if (msg.platform in {"feishu", "dingtalk"} and not msg.is_direct and not reply_as
                 and not msg.task_selection and not pending):
             # A new public conversation must not silently revive a member's private case.

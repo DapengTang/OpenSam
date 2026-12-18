@@ -44,7 +44,7 @@ class ReceiverLogPrivacyTests(unittest.TestCase):
             self.check_logs('im_bridge.dingtalk_bot', send)
         with patch.object(self.feishu, '_cli_run', return_value=(1, self.secret, self.secret)):
             def send():
-                with self.assertRaisesRegex(RuntimeError, '^Feishu text delivery failed$'):
+                with self.assertRaisesRegex(RuntimeError, '^Feishu receipt missing or inconsistent$'):
                     self.feishu._send_text_reply('message', 'chat', self.secret)
                 failing_cli = [sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)", self.secret]
                 with patch.object(self.feishu, "_cli_base_args", return_value=failing_cli), self.assertRaises(AttachmentError) as caught:

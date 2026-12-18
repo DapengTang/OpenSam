@@ -10,6 +10,10 @@ from .reply_attribution import signed_text
 logger = logging.getLogger(__name__)
 
 
+class DeliveryUnconfirmed(RuntimeError):
+    """The transport may have sent something. Never switch to another format."""
+
+
 def chunks(text, byte_limit=3000):
     """UTF-8 safe pieces; prefer line boundaries without dropping characters."""
     current = ""
@@ -90,6 +94,8 @@ def deliver_reply(response, send_text, send_file, *, threshold=2000, byte_limit=
                 text_send(introduction(response.text, byte_limit))
                 file_send(str(path))
         except PermissionError:
+            raise
+        except DeliveryUnconfirmed:
             raise
         except Exception:
             logger.warning("Markdown delivery unavailable; falling back to text", exc_info=False)

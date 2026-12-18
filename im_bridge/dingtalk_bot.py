@@ -247,7 +247,7 @@ class DingTalkBot:
             if line:
                 logger.debug('DWS diagnostic output omitted')
 
-    def _read_stdout(self, proc, label: str) -> None:
+    def _read_stdout(self, proc, label: str, *, handle=None) -> None:
         """Read NDJSON lines from a DWS process stdout."""
         if not proc or not proc.stdout:
             return
@@ -264,7 +264,7 @@ class DingTalkBot:
                     logger.debug('Non-JSON DWS output omitted')
                     continue
                 try:
-                    self._handle_event(event)
+                    (handle or self._handle_event)(event)
                 except Exception:
                     logger.error("Error handling DWS event")
         except Exception:

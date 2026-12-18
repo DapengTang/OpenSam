@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from .reply_delivery import deliver_reply, delivery_options
+from .reply_delivery import DeliveryUnconfirmed, deliver_reply, delivery_options
 from .config_loader import FeishuConfig
 from .conversation_titles import display_name
 from .desktop_store import DesktopStore
@@ -39,6 +39,10 @@ from .im_attachments import (MAX_BYTES, MAX_IMAGES, MAX_TOTAL_BYTES, bounded_cli
                              bounded_cli_read, deep_images_enabled, loop_media_enabled, fail, image_loader, text_part)
 
 logger = logging.getLogger(__name__)
+
+
+class DeliveryRejected(DeliveryUnconfirmed):
+    """Explicit CLI rejection. Do not retry a possibly partial response."""
 
 
 class FeishuBot:
@@ -218,6 +222,34 @@ class FeishuBot:
             elif line:
                 logger.debug('lark-cli diagnostic output omitted')
 
+    @lru_cache(maxsize=4)
+    def _bot_identity(self, window):
+        rc, out, _ = self._cli_run(
+            ["api", "GET", "/open-apis/bot/v3/info", "--as", "bot"], timeout=5)
+        info = self._content(out)
+        if rc or info.get("ok") is False or info.get("code", 0) != 0:
+            return ""
+        payload = self._content(info.get("data")) or info
+        bot = self._content(payload.get("bot"))
+        identity = bot.get("open_id")
+        return identity if isinstance(identity, str) and identity.startswith("ou_") else ""
+
+    def _mentioned(self, mentions):
+        if not isinstance(mentions, list) or not mentions:
+            return False
+        own = self._bot_identity(int(time.monotonic() // 60))
+        if not own:
+            return False
+        for mention in mentions:
+            if not isinstance(mention, dict):
+                continue
+            identity = mention.get("id", mention)
+            if isinstance(identity, dict):
+                identity = identity.get("open_id")
+            if identity == own:
+                return True
+        return False
+
     def _handle_event(self, event: dict) -> None:
         """Parse a lark-cli NDJSON event and route to MessageRouter."""
         if not isinstance(event, dict):
@@ -269,8 +301,8 @@ class FeishuBot:
                 reaction = rule.reaction
         raw = msg.get("content", "")
         content = self._content(raw)
-        if is_group and self.config.only_reply_when_mentioned and not (
-            msg.get("mentions") or data.get("mentions") or (isinstance(raw, str) and "<at " in raw)
+        if is_group and self.config.only_reply_when_mentioned and not self._mentioned(
+            msg.get("mentions") or data.get("mentions")
         ):
             return
         reply_to = msg.get("parent_id") or msg.get("reply_to") or msg.get("root_id") or ""
@@ -374,7 +406,17 @@ class FeishuBot:
                         if health:
                             health.activity("feishu", result="授权或项目已变化，已停止投递")
                         return False
+                if not response.text and not response.file_paths:
+                    return False
                 self._send_reply(message_id, chat_id, response)
+            except DeliveryRejected:
+                if health:
+                    health.activity("feishu", result="投递失败")
+                raise
+            except DeliveryUnconfirmed:
+                if health:
+                    health.activity("feishu", result="投递待核实")
+                raise
             except Exception:
                 if health:
                     health.activity("feishu", result="投递失败")
@@ -493,6 +535,13 @@ class FeishuBot:
                 pass
         try:
             self._send_reply(message, chat, response)
+        except DeliveryUnconfirmed as error:
+            rejected = isinstance(error, DeliveryRejected)
+            store.reply(cid, key, response, "failed" if rejected else "unknown")
+            status = getattr(self.router, "channel_status", None)
+            if status:
+                status.activity("feishu", result="投递失败" if rejected else "投递待核实")
+            raise
         except RuntimeError:
             store.reply(cid, key, response, "failed")
             raise
@@ -573,6 +622,24 @@ class FeishuBot:
         deliver_reply(response, send,
                       lambda path: self._send_file(chat_id, path), **delivery_options(self.router))
 
+    def _confirmed_send(self, chat_id, args, **kwargs):
+        try:
+            rc, out, _ = self._cli_run(args, **kwargs)
+        except Exception as error:
+            raise DeliveryUnconfirmed("Feishu transport interrupted") from error
+        result = self._content(out)
+        if result.get("ok") is False:
+            raise DeliveryRejected("Feishu request rejected")
+        data = result.get("data")
+        if not isinstance(data, dict):
+            raise DeliveryUnconfirmed("Feishu receipt missing or inconsistent")
+        mid = data.get("message_id")
+        if (rc or result.get("ok") is not True or result.get("code", 0) != 0
+                or data.get("chat_id") != chat_id or not isinstance(mid, str) or not mid.strip()
+                or (self.config.send_as and result.get("identity") not in (None, self.config.send_as))):
+            raise DeliveryUnconfirmed("Feishu receipt missing or inconsistent")
+        return mid
+
     def _send_text_reply(self, message_id: str, chat_id: str, text: str) -> bool:
         """Reply once with stdin text. An ambiguous result cannot trigger another send."""
         key = hashlib.sha256((message_id + "\0" + text).encode()).hexdigest()[:40]
@@ -583,18 +650,14 @@ class FeishuBot:
             "--text", "-", "--idempotency-key", key,
             "--format", "json",
         ]
-        rc, out, _ = self._cli_run(args, timeout=15, input_text=text)
-        if rc != 0 or self._content(out).get("ok") is False:
-            raise RuntimeError("Feishu text delivery failed")
-        envelope = self._content(out)
-        data = envelope.get("data")
-        loop = getattr(getattr(self.router,"agent_routing",None),"loop",None)
-        if (loop and isinstance(data,dict) and envelope.get("ok") is True and data.get("chat_id")==chat_id
-                and isinstance(data.get("message_id"),str)):
-            if data["message_id"]:
-                loop.tasks.link_platform_reply("feishu", self._cli_path, chat_id, message_id, data["message_id"])
-                return True
-        return False
+        mid = self._confirmed_send(chat_id, args, timeout=15, input_text=text)
+        loop = getattr(getattr(self.router, "agent_routing", None), "loop", None)
+        if loop:
+            try:
+                loop.tasks.link_platform_reply("feishu", self._cli_path, chat_id, message_id, mid)
+            except Exception as error:
+                raise DeliveryUnconfirmed("Feishu receipt could not be linked") from error
+        return True
 
     def _send_file(self, chat_id: str, file_path: str) -> None:
         """Send file via lark-cli."""
@@ -614,9 +677,7 @@ class FeishuBot:
                 target.write_bytes(data)
             args = ["im", "+messages-send", *self._identity_args(), "--chat-id", chat_id,
                     "--image" if is_image else "--file", "./" + name, "--format", "json"]
-            rc, out, _ = self._cli_run(args, timeout=30, cwd=folder)
-        if rc != 0 or self._content(out).get("ok") is False:
-            raise RuntimeError("Feishu file delivery failed")
+            self._confirmed_send(chat_id, args, timeout=30, cwd=folder)
 
     def stop(self) -> None:
         """Stop the bot."""

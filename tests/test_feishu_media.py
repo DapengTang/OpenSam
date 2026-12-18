@@ -39,7 +39,7 @@ class FeishuMediaTests(unittest.TestCase):
                 file = args[args.index("--image" if "--image" in args else "--file") + 1]
                 self.assertTrue(file.startswith("./"))
                 self.assertTrue((Path(kwargs["cwd"]) / file).is_file())
-            return 0, '{"ok":true}', ""
+            return 0, '{"ok":true,"data":{"chat_id":"oc_test","message_id":"om_out"}}', ""
 
         self.bot._cli_run = Mock(side_effect=command)
 
@@ -98,7 +98,7 @@ class FeishuMediaTests(unittest.TestCase):
 
         self.bot._cli_run.side_effect = [
             (0, '{"ok":true,"data":{"reaction_id":"reaction_1"}}', ""),
-            (0, '{"ok":true}', ""),
+            (0, '{"ok":true,"data":{"chat_id":"oc_test","message_id":"om_out"}}', ""),
         ]
         with patch("im_bridge.feishu_bot.bounded_cli_read", side_effect=read), \
              patch("im_bridge.feishu_bot.bounded_cli_file",
@@ -111,7 +111,7 @@ class FeishuMediaTests(unittest.TestCase):
         self.config.feishu.acknowledge_reaction = True
         self.bot._cli_run.side_effect = [
             (0, '{"ok":false}', ""),
-            (0, '{"ok":true}', ""),
+            (0, '{"ok":true,"data":{"chat_id":"oc_test","message_id":"om_out"}}', ""),
         ]
         with self.assertLogs("im_bridge.feishu_bot", "WARNING") as captured:
             self.bot._handle_event(event())

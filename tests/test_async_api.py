@@ -12,19 +12,24 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
 from im_bridge.agent_base import AgentResult
 from im_bridge.config_loader import Config, SessionConfig
-from im_bridge.deep_agent_client import ReceptionResult
 from im_bridge.desktop_server import create_app
 from im_bridge.engineering_cancel import cancel_queued_job
 from im_bridge.engineering_store import EngineeringStore, EngineeringStoreError
 from im_bridge.message_router import MessageRouter
 from im_bridge.reception_dispatcher import ReceptionBusy
 from im_bridge.reception_store import TurnOwner
+
+
+@dataclass
+class ReceptionResult(AgentResult):
+    engineering_job_id: str = ""
 
 
 class SyntheticReception:

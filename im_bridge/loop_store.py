@@ -76,7 +76,7 @@ class LoopStore:
             FROM sam_loop_questions q JOIN sam_loop_turns t ON t.source=q.source
             WHERE q.cid=? AND q.actor=? ORDER BY t.seq""", scope)]
 
-    def history(self, scope, revision, budget, *, image_catalog=None, exclude_questions=False):
+    def history(self, scope, revision, budget, *, image_catalog=None, exclude_questions=False, confirmed_only=False):
         """Add opaque references only for images bound to completed turns inside this history window."""
         messages, size = [], 0
         with self.store.connect() as db:
@@ -87,6 +87,10 @@ class LoopStore:
             parts = "s.parts_json" if with_bindings else "NULL"
             other_turns = (" AND NOT EXISTS (SELECT 1 FROM sam_loop_questions q WHERE q.source=t.source)"
                            if exclude_questions else "")
+            if confirmed_only:
+                # Keep drafts local. Old turns without a receipt are not evidence of delivery.
+                other_turns += (" AND EXISTS (SELECT 1 FROM personal_delivery d"
+                                " WHERE d.source=t.source AND d.state='confirmed')")
             query = (f"SELECT t.seq,t.question,t.answer,{parts} FROM sam_loop_turns t{join} "
                      f"WHERE t.cid=? AND t.actor=? AND t.seq<=?{other_turns} ORDER BY t.seq DESC")
             for seq, question, answer, raw_parts in db.execute(query, (*scope, revision)):
