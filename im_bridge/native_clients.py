@@ -65,7 +65,24 @@ def helper_path():
     raise LoopError("请使用包含 TRAE 桌面助手的 OpenSam App 启动服务。")
 
 
-def execute_native(item, store, workspace, prompt, native_id="", *, write=False, on_session=None):
+def restricted_command(args, store, home):
+    """Limit access to unrelated credentials for Mac DingTalk DM subprocesses."""
+    sandbox = Path("/usr/bin/sandbox-exec")
+    if not sandbox.is_file():
+        raise LoopError("无法启用钉钉任务隔离，本轮未执行。")
+    private = [home / n for n in (".codex", ".codex-2", ".ssh", ".aws", ".gnupg", ".dws",
+                                   ".config/dws", "Library/Keychains")]
+    private.extend([store.path.parent, store.path.parent.parent / "config.yaml",
+                    store.path.parent.parent / ".harness-local"])
+    profile = ['(version 1)', '(allow default)', '(deny process-exec (literal "/usr/bin/security"))']
+    flags = []
+    for i, path in enumerate(private):
+        flags.extend(["-D", f"PRIVATE{i}={path.resolve()}"])
+        profile.append(f'(deny file-read* (subpath (param "PRIVATE{i}")))')
+    return [str(sandbox), *flags, "-p", "\n".join(profile), *args]
+
+
+def execute_native(item, store, workspace, prompt, native_id="", *, write=False, on_session=None, restricted_dm=False):
     app = application(item)
     if write and (item.native != DSH or not workspace or native_id):
         raise LoopError("写入要求使用已选择的工作区和独立的新会话。")
@@ -90,4 +107,7 @@ def execute_native(item, store, workspace, prompt, native_id="", *, write=False,
     if native_id:
         args.extend(["--session-id", native_id])
     args.extend(["--permission-mode", "workspace-write" if write else "read-only", "--approval-policy", "never", "--json", "-"])
-    return harness_runner.run(args, root, env, prompt, native_id, on_session=on_session, write=write)
+    if restricted_dm:
+        args = restricted_command(args,store,Path.home())
+    return harness_runner.run(args, root, env, prompt, native_id, on_session=on_session, write=write,
+                              total=150 if restricted_dm else None)

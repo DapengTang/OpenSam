@@ -86,6 +86,11 @@ def install(store):
           created REAL NOT NULL, version INTEGER NOT NULL DEFAULT 1,
           state TEXT NOT NULL DEFAULT 'thinking', draft TEXT NOT NULL DEFAULT '',
           reason TEXT NOT NULL DEFAULT '', notice TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS ding_notices(
+          code TEXT NOT NULL, version INTEGER NOT NULL, owner TEXT NOT NULL,
+          digest TEXT NOT NULL, alerted REAL NOT NULL, reminded INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(code,version));
+        CREATE TABLE IF NOT EXISTS ding_controls(receipt TEXT PRIMARY KEY, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS ding_listener(
           target TEXT PRIMARY KEY, state TEXT NOT NULL, updated REAL NOT NULL);
         """)
@@ -151,7 +156,7 @@ def save(store, edit):
             (owner, edit.settings.model_dump_json()),
         )
         db.execute(
-            "UPDATE ding_inbox SET state='changed' WHERE owner=? AND state IN ('thinking','pending','auto','checking')",
+            "UPDATE ding_inbox SET state='changed' WHERE owner=? AND state IN ('thinking','pending','auto','checking','investigating','notice')",
             (owner,),
         )
         db.execute(

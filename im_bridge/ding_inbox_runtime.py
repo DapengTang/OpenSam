@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from . import ding_inbox as rules
+from . import ding_inbox as rules, ding_feedback as feedback
 from .ding_inbox import AT, GROUP, DIRECT, TTL, CONTROL
 from .personal_reply_bot import PersonalReplyBot
 from .reply_sender import ReplySender
@@ -52,7 +52,7 @@ def token(row):
 
 
 def prompt_text(row):
-    label = "待确认" if row["state"] == "pending" else "提醒"
+    label = {"pending": "待确认", "investigating": "查证中"}.get(row["state"], "提醒")
     tag = token(row)
     text = (
         f"OpenSam · {label} {tag}\n来自 {row['title']}\n"
@@ -61,9 +61,14 @@ def prompt_text(row):
     if label == "待确认":
         text += (
             f"\n拟回复：\n{row['draft'] or '（请补充回复内容）'}\n——\n"
+            "引用本通知回复「就这么回」「不用回了」或「改成 新正文」。也可带编号：\n"
             f"发送 {tag}   /   不回 {tag}\n改稿 {tag} 新正文\n重拟 {tag} 你的要求\n"
             f"我来处理 {tag}\n{time.strftime('%H:%M', time.localtime(row['created'] + TTL))} 前有效，未确认不发送。"
         )
+    elif label == "查证中":
+        text += "\n正在核对原问题，3 分钟内未完成会转给你。可引用回复「进度」或「我来处理」。"
+    else:
+        text += "\n仅提醒，不会执行或代发。可引用回复「我来处理」或「不用回了」。"
     return text
 
 
@@ -77,10 +82,12 @@ class Inbox:
         self.children = {}
         self.state = {}
         self.lock = threading.Lock()
+        self.failures = {}
+        self.retry_at = {}
         with self.store.connect() as db:
             db.execute("UPDATE ding_inbox SET state='unknown' WHERE state='sending'")
             db.execute(
-                "UPDATE ding_inbox SET state='interrupted' WHERE state IN ('thinking','auto','checking')"
+                "UPDATE ding_inbox SET state='interrupted' WHERE state IN ('thinking','auto','checking','investigating')"
             )
             db.execute("DELETE FROM ding_listener")
 
@@ -102,6 +109,7 @@ class Inbox:
                 "pending",
                 "sending",
                 "checking",
+                "investigating",
                 "notice",
                 "auto",
                 "demo_done",
@@ -158,9 +166,36 @@ class Inbox:
             return False
 
     def alert(self, row):
-        if row["state"] not in ("pending", "notice"):
+        if row["state"] not in feedback.ACTIVE:
             return
-        ok = self.notify(row["owner"], prompt_text(row))
+        text = prompt_text(row)
+        with self.store.connect() as db:
+            owner, account, rev, cfg = self.current(db)
+            if (
+                not account
+                or owner != row["owner"]
+                or rev != row["revision"]
+                or cfg.paused
+            ):
+                return
+            if not db.execute(
+                """INSERT OR IGNORE INTO ding_notices(code,version,owner,digest,alerted)
+                 SELECT code,version,owner,?,? FROM ding_inbox
+                 WHERE code=? AND version=? AND state=?""",
+                (
+                    feedback.fingerprint(text),
+                    time.time(),
+                    row["code"],
+                    row["version"],
+                    row["state"],
+                ),
+            ).rowcount:
+                if not db.execute(
+                    "SELECT 1 FROM ding_inbox WHERE code=? AND state=? AND version=?",
+                    (row["code"], row["state"], row["version"]),
+                ).fetchone():
+                    return
+        ok = self.notify(row["owner"], text)
         with self.store.connect() as db:
             db.execute(
                 "UPDATE ding_inbox SET notice=? WHERE code=? AND version=?",
@@ -307,12 +342,29 @@ class Inbox:
             state = "observe_" + decision.action
         if mode == "live" and decision.action == "send":
             state = "auto"
+        signal = self.store.path.with_name("ding-lookup.signal")
+        if (
+            kind == "direct"
+            and mode == "live"
+            and state == "notice"
+            and decision.reason == "等待本机只读核对"
+            and signal.is_file()
+        ):
+            state = "investigating"
         if not self.change(row, state, draft=decision.draft, reason=decision.reason):
             return True
         if mode == "live" and decision.action == "send":
             self.deliver(self.row(code), automatic=True)
-        elif state in ("pending", "notice"):
+        elif state in feedback.ACTIVE:
             self.alert(self.row(code))
+            if state == "investigating":
+                # Only wake an existing, opt-in local reader. No IM data is written.
+                import os
+
+                try:
+                    os.utime(signal, None, follow_symlinks=False)
+                except OSError:
+                    log.warning("Local reader wake failed; waiting for periodic check")
         return True
 
     def client(self, account):
@@ -478,6 +530,7 @@ class Inbox:
             match = CONTROL.fullmatch(
                 op + " " + free[1] + (" " + suffix if op == "重拟" else "")
             )
+        explicit = bool(match)
         if (
             not match
             and text not in ("待确认", "托管测试")
@@ -486,7 +539,18 @@ class Inbox:
                 text,
             )
         ):
-            return False
+            with self.store.connect() as db:
+                owner, account, revision, cfg = self.current(db)
+            if (
+                msg.platform != "dingtalk"
+                or not account
+                or owner != ding_id(msg.bot_instance, msg.sender_corp_id, msg.sender_id)
+            ):
+                return False
+            result = feedback.resolve(self, msg, owner, account, revision, cfg)
+            if isinstance(result, bool):
+                return result
+            match = CONTROL.fullmatch(result)
         identity = ding_id(msg.bot_instance, msg.sender_corp_id, msg.sender_id)
         with self.store.connect() as db:
             owner, account, revision, cfg = self.current(db)
@@ -494,10 +558,16 @@ class Inbox:
                 return True
             if text == "待确认":
                 pending = [
-                    token(r) + " " + r["title"]
+                    token(r)
+                    + " · "
+                    + feedback.LABEL[r["state"]]
+                    + " · "
+                    + r["title"]
+                    + " · "
+                    + r["question"][:32]
                     for r in db.execute(
-                        "SELECT * FROM ding_inbox WHERE owner=? AND state='pending' AND created>? ORDER BY created DESC LIMIT 15",
-                        (owner, time.time() - TTL),
+                        "SELECT * FROM ding_inbox WHERE owner=? AND revision=? AND state IN ('pending','notice','investigating') AND created>? ORDER BY created DESC LIMIT 15",
+                        (owner, revision, time.time() - TTL),
                     )
                 ]
         if text == "托管测试":
@@ -543,6 +613,25 @@ class Inbox:
             self.notify(owner, "请按通知中的编号和版本回复，例如「发送 1234ABCD-1」。")
             return True
         action, ref, body = match.groups()
+        raw = msg.raw or {}
+        if explicit and (
+            msg.reply_to_msg_id
+            or feedback.quote(raw)
+            or feedback.quote(raw.get("text"))
+            or feedback.quote(raw.get("content"))
+        ):
+            try:
+                source, quoted = feedback.history(self, account, msg)
+                header = feedback.HEADER.match(source)
+                same = quoted and header and header[1] == ref.upper()
+            except feedback.READ_ERRORS:
+                same = False
+            if not same:
+                self.notify(
+                    owner,
+                    "引用与编号不一致或无法核实，未执行。请核对后单独发送编号指令。",
+                )
+                return True
         row = self.row(ref.split("-")[0].upper())
         if (
             not row
@@ -550,11 +639,27 @@ class Inbox:
             or token(row) != ref.upper()
             or row["revision"] != revision
             or cfg.paused
-            or row["state"] != "pending"
+            or row["state"] not in feedback.ACTIVE
             or row["created"] + TTL <= time.time()
         ):
             self.notify(
                 owner, "该编号已过期、变更或已处理。发送「待确认」查看当前列表。"
+            )
+            return True
+        if row["state"] != "pending" and action not in (
+            "查看",
+            "不回",
+            "不回复",
+            "忽略",
+            "接管",
+            "我来处理",
+        ):
+            self.notify(
+                owner,
+                ref
+                + " · "
+                + feedback.LABEL[row["state"]]
+                + "，没有可发送的草稿，未执行。",
             )
             return True
         if action == "查看":
@@ -570,7 +675,7 @@ class Inbox:
             elif take:
                 with self.store.connect() as db:
                     db.execute(
-                        "UPDATE ding_inbox SET state='paused' WHERE owner=? AND chat=? AND state IN ('thinking','pending','checking')",
+                        "UPDATE ding_inbox SET state='paused' WHERE owner=? AND chat=? AND state IN ('thinking','pending','checking','investigating','notice')",
                         (owner, row["chat"]),
                     )
         elif (
@@ -669,11 +774,17 @@ class Inbox:
         with self.store.connect() as db:
             owner, account, revision, cfg = self.current(db)
             db.execute(
-                "UPDATE ding_inbox SET state='expired' WHERE state IN ('pending','thinking','auto','checking') AND created<=?",
+                "DELETE FROM ding_controls WHERE created<?", (time.time() - 7 * 86400,)
+            )
+            db.execute(
+                "DELETE FROM ding_notices WHERE alerted<?", (time.time() - 7 * 86400,)
+            )
+            db.execute(
+                "UPDATE ding_inbox SET state='expired' WHERE state IN ('pending','thinking','auto','checking','investigating') AND created<=?",
                 (time.time() - TTL,),
             )
             db.execute(
-                "UPDATE ding_inbox SET state='changed' WHERE owner<>? AND state IN ('pending','thinking','auto','checking')",
+                "UPDATE ding_inbox SET state='changed' WHERE owner<>? AND state IN ('pending','thinking','auto','checking','investigating')",
                 (owner,),
             )
             db.execute(
@@ -688,7 +799,23 @@ class Inbox:
                     self.state.pop(key, None)
                 client.stop()
         for key, args in wanted.items():
-            # A failed subscription stays stopped until the user disables/enables it or restarts.
+            with self.lock:
+                failed = self.state.get(key) == "failed"
+                if self.state.get(key) == "online":
+                    self.failures.pop(key, None)
+                    self.retry_at.pop(key, None)
+                if failed and key not in self.retry_at:
+                    self.failures[key] = min(6, self.failures.get(key, 0) + 1)
+                    self.retry_at[key] = time.monotonic() + min(
+                        120, 3 * 2 ** self.failures[key]
+                    )
+                old = None
+                if failed and time.monotonic() >= self.retry_at[key]:
+                    old = self.children.pop(key, None)
+                    self.retry_at.pop(key, None)
+                    self.state.pop(key, None)
+            if old:
+                old.stop()
             if key not in self.children and not self.stopped.is_set():
                 client = self.client(account)
                 with self.lock:
@@ -709,7 +836,17 @@ class Inbox:
                 ],
             )
 
+    def watch(self):
+        while not self.stopped.wait(10):
+            try:
+                feedback.sweep(self)
+            except Exception:
+                log.warning("Owner reply check deferred")
+
     def run(self):
+        threading.Thread(
+            target=self.watch, name="ding-manual-replies", daemon=True
+        ).start()
         try:
             while not self.stopped.is_set():
                 try:

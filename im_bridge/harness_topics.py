@@ -135,6 +135,12 @@ def route(loop, msg, cid, source, body, agents, owner):
 
 def execute(call, item, store, msg, cid, key, workspace, backend, prompt, native_id, reuse):
     d = msg.topic_decision
+    if msg.platform == "dingtalk" and msg.is_direct:
+        from .ding_feedback import OPS
+        if OPS.search(msg.text) or re.search("密钥|令牌|密码|凭据|钥匙串",msg.text):
+            raise LoopError("未执行。请从原通知处理托管事项，外部变更须单独授权。")
+        return call(item, store, workspace.path, "仅分析项目问题，禁止查找认证资料、尝试登录或执行变更。\n"+prompt,
+                    native_id, restricted_dm=True)
     if not d or msg.platform != "desktop" or not msg.is_direct or msg.sender_id != "local-owner":
         return call(item, store, workspace.path, prompt, native_id)
     if workspace_choice(store, for_execution=True) != workspace:

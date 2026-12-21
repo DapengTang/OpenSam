@@ -45,7 +45,7 @@ private struct DingCandidate: Decodable, Identifiable {
 }
 
 private let dingModes = ["off":"暂停", "observe":"只观察", "draft":"回复前都问我", "live":"按提示词决定"]
-private let dingStates = ["demo_done":"演练完成", "auto":"准备直回", "pending":"待你确认", "sent":"平台已接受", "silent":"静默", "notice":"仅提醒", "unknown":"投递待核实",
+private let dingStates = ["investigating":"只读查证中", "demo_done":"演练完成", "auto":"准备直回", "pending":"待你确认", "sent":"平台已接受", "silent":"静默", "notice":"仅提醒", "unknown":"投递待核实",
     "expired":"已超时", "checking":"复核中", "cancelled":"已取消", "changed":"已失效", "answered":"本人已回",
     "paused":"暂停", "taken":"本人接管", "thinking":"判断中", "sending":"发送中", "interrupted":"处理已中断",
     "observe_ask":"观察 · 请示", "observe_notice":"观察 · 提醒", "observe_silent":"观察 · 静默", "observe_send":"观察 · 直回"]
@@ -82,7 +82,7 @@ struct DingInboxView: View {
                 Button("保存规则") { confirmSave = true }
                     .buttonStyle(.borderedProminent).disabled(state?.ready != true || state?.settings == settings)
             }
-            Text("由 SAM 判断，使用你的钉钉账号回复原消息。需要确认时，机器人只私聊任务本人。")
+            Text("在机器人私聊引用通知，回复「不用回了」「就这么回」或「改成 明天确认」。多条待办请引用对应通知，或带编号回复。")
                 .foregroundStyle(.secondary)
             if !notice.isEmpty { Text(notice).foregroundStyle(.orange).textSelection(.enabled) }
             if let state {
@@ -90,7 +90,11 @@ struct DingInboxView: View {
                     Text("请先核对钉钉企业机器人、任务本人和个人订阅是否属于同一账号。").foregroundStyle(.orange)
                 } else {
                     HStack {
-                        Label(state.listeners["manager"] == "online" ? "托管服务在线" : "等待接收服务", systemImage:"dot.radiowaves.left.and.right")
+                        if state.listeners["manager"] == "online" {
+                            Label("托管服务在线",systemImage:"dot.radiowaves.left.and.right")
+                        } else {
+                            Label("接收服务离线，请检查 IM 服务",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                        }
                         Spacer()
                         Toggle("暂停托管", isOn:$settings.paused).toggleStyle(.switch)
                     }
@@ -106,7 +110,23 @@ struct DingInboxView: View {
             }
         }
         .disabled(busy)
-        .task { await load() }
+        .task {
+            await load()
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+                guard !busy, let previous = state, settings == previous.settings else { continue }
+                do {
+                    let next:DingState = try await model.request("/ding-inbox",timeout:5)
+                    guard !Task.isCancelled, !busy, state?.revision == previous.revision,
+                          settings == previous.settings else { continue }
+                    state = next
+                    settings = next.settings
+                    if notice == "托管状态刷新失败，请检查服务。" { notice = "" }
+                } catch {
+                    if !Task.isCancelled && !busy { notice = "托管状态刷新失败，请检查服务。" }
+                }
+            }
+        }
         .onChange(of:settings) { value in navigation.hasUnsavedChanges = state?.settings != value }
         .onChange(of:navigation.requested) { value in if value != nil { discard = true } }
         .alert("放弃未保存的托管规则？",isPresented:$discard) {
@@ -212,7 +232,7 @@ struct DingInboxView: View {
     @ViewBuilder private func defaults(_ state:DingState) -> some View {
         editor("默认判断提示词",$settings.prompt,"")
         Text("写明哪些情况可以直回、需要先问你、只提醒或保持沉默。仅处理文本，无法执行外部操作。").foregroundStyle(.secondary)
-        Text("在钉钉机器人私聊发送「托管测试」体验确认流程，不会对外发送。发送「待确认」查看未决项。可发送、改稿、重拟、不回或接手，30 分钟内有效。")
+        Text("在钉钉机器人私聊发送「托管测试」体验确认流程，不会对外发送。发送「待确认」查看未决项。30 分钟内有效。仅提醒和查证中不能直接发送，涉及执行操作时请另行核对授权。")
         Menu("载入历史版本 · 当前 v\(state.revision)") {
             ForEach(state.versions,id:\.self) { n in
                 Button("v\(n)") { Task { await load(history:n) } }
@@ -231,7 +251,12 @@ struct DingInboxView: View {
                 }
                 Text("\(item.code)-\(item.version) · " + Date(timeIntervalSince1970:item.created).formatted())
                     .font(.caption).textSelection(.enabled)
-                if !item.reason.isEmpty { Text(item.reason) }
+                if item.state == "investigating" {
+                    Text("正在核对原消息与证据，超时将转给你处理。")
+                } else if !item.reason.isEmpty { Text(item.reason) }
+                if ["pending","investigating"].contains(item.state) {
+                    Text("有效至 " + Date(timeIntervalSince1970:item.created + 1800).formatted(date:.omitted,time:.standard)).font(.caption)
+                }
                 if !item.draft.isEmpty { Text(item.draft).textSelection(.enabled).foregroundStyle(.secondary) }
                 if item.notice=="unknown" { Text("通知未确认，请到钉钉机器人私聊发送「待确认」。").foregroundStyle(.orange) }
                 Divider()

@@ -213,3 +213,27 @@ class HarnessTests(unittest.TestCase):
                 assert self.call.call_count == 1
 
         asyncio.run(exercise())
+
+
+def test_dm_hard_limit_even_with_progress(tmp_path):
+    with pytest.raises(HarnessError, match="超时"):
+        simulate(tmp_path, """for i in range(20):
+    event("status",step=i+1)
+    time.sleep(.05)
+""" + END, idle=1, total=.35)
+
+
+@pytest.mark.skipif(sys.platform!="darwin",reason="macOS process isolation")
+def test_dm_excludes_local_credentials(tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+    from im_bridge.native_clients import restricted_command
+    store=SimpleNamespace(path=tmp_path/"app"/"data"/"db")
+    probe=tmp_path/".codex"/"synthetic"
+    probe.parent.mkdir()
+    probe.write_text("test")
+    args=restricted_command(["/bin/cat",str(probe)],store,tmp_path)
+    result=subprocess.run(args,capture_output=True)
+    assert result.returncode and not result.stdout
+    allowed=restricted_command(["/bin/echo","ok"],store,tmp_path)
+    assert subprocess.check_output(allowed).strip()==b"ok"

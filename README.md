@@ -4,17 +4,19 @@ OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉�
 
 [GitHub 仓库](https://github.com/DreamBoy12/OpenSam) · [Gitee 仓库](https://gitee.com/dreamboy0909/OpenSam) · [Apache-2.0 许可证](LICENSE)
 
-**当前开源版本为 0.9.0（构建 24）。** 首次使用，按[快速开始](#快速开始)构建桌面 App，然后选择一个项目文件夹，在「配置引导」中启用要使用的 Agent。已有安装可以直接查看[工作区与模型配置](#工作区与模型配置)。
+**当前开源版本为 0.9.1（构建 25）。** 首次使用，按[快速开始](#快速开始)构建桌面 App，然后选择一个项目文件夹，在「配置引导」中启用要使用的 Agent。已有安装可以直接查看[工作区与模型配置](#工作区与模型配置)。
 
 切换窗口或对话时，后台刷新被取消会保留上一次的结果。如果发送消息时连接中断，请先刷新原对话，确认消息是否送达。草稿会保留，方便在原对话重试。
 
 ## 钉钉消息托管
 
-0.9.0 支持为钉钉群、群内成员和私聊联系人分别编写提示词。SAM 可以保持沉默、只提醒你、请你确认或直接回复。请示通过企业机器人私聊发送给你，正式回复使用你的个人账号引用原消息。
+0.9.1 支持为钉钉群、群内成员和私聊联系人分别编写提示词。SAM 可以保持沉默、只提醒你、请你确认或直接回复。请示通过企业机器人私聊发送给你，正式回复使用你的个人账号引用原消息。
 
 1. 按[配置示例](config.example.yaml)启用钉钉 Stream 和 DWS 个人订阅。在「聊天权限」把同一企业、同一账号设为唯一的「任务本人」。在「入口与 Agent → 钉钉个人代回复」允许 SAM 和所用模型。
 2. 在「设置 → 钉钉消息托管」接管已有群，或添加指定群或联系人。新增规则默认只观察。旧群在被接管前仍执行原来的 @本人规则。先用「试跑」检查提示词，再按需选择「回复前都问我」或「按提示词决定」。
-3. 在机器人私聊发送 `托管测试`，用通知中的编号演练改稿和确认，不会向群或联系人投递。真实待确认项 30 分钟后失效。使用云模型时，获准的消息和提示词会提交给模型服务。[操作与限制](docs/im-bridge/personal-group-replies.md#个人消息托管)
+3. 在机器人私聊发送 `托管测试`，引用通知回复「改成 新正文」，再引用新稿回复「就这么回」演练确认，不会向群或联系人投递。真实待确认项 30 分钟后失效。使用云模型时，获准的消息和提示词会提交给模型服务。[操作与限制](docs/im-bridge/personal-group-replies.md#个人消息托管)
+
+引用通知时，OpenSam 会核对当前私聊、任务本人、原通知和草稿版本。只有一个有效事项且能与最近通知对应时，可以直接回复。多条待办请引用对应通知，或发 `待确认` 查看编号。发 `不用回了` 取消，发 `我来处理` 接手。仅提醒的消息不会因为一句“帮我执行”获得变更权限。
 
 > **提示词示例**
 > 缺少排查信息时，直接追问环境和时间。需要承诺交付时间时，先拟稿问我。只同步进展或已经有人接手时，保持沉默。
@@ -145,6 +147,22 @@ open macos/dist/CyberSAM.app
 2. 在「设置 → 项目工作区」选择要处理的项目文件夹。以后也可以从聊天窗口顶部切换。下次打开 App 时会保留选择。
 3. 在「设置 → 配置引导 → SAM」填写自己的 API Key，点「保存并检测连接」。检测通过后回到桌面聊天，发送「帮我把发布准备拆成三个待办」，即可验证接待与回复。如果只想先录入配置，可以点「仅保存配置」，稍后再检测。
 
+### 可选 · 登录 Mac 时启动
+
+先确认应用路径、接收范围和自动回复规则。在仓库根目录用以下命令生成启动配置。先预览，确认路径后再安装。安装只影响当前用户，在下次登录时生效。手动退出后会保持关闭。
+
+```bash
+python3 macos/login_item.py macos/dist/CyberSAM.app
+```
+
+```bash
+mkdir -p "$HOME/Library/LaunchAgents"
+item="$HOME/Library/LaunchAgents/local.opensam.community.login.plist"
+( set -C && xml=$(python3 macos/login_item.py macos/dist/CyberSAM.app) && printf '%s\n' "$xml" > "$item" )
+```
+
+如需停用，移除上述 `local.opensam.community.login.plist` 文件后重新登录。应用移到其他位置时需要重新生成。已有其他登录启动方式的用户只需保留一种。
+
 ## 工作区与模型配置
 
 「项目工作区」决定下一条本机项目任务在哪个目录执行。多个项目共用同一套 Agent 配置，切换目录时会建立对应的执行端会话绑定。远程 HTTP 接口不会收到所选目录的本机路径。
@@ -231,7 +249,7 @@ Python 后端的消息入口负责启动接收器，任务路由模块负责选�
 单独验证钉钉托管和消息回执时，可使用模拟消息运行以下测试，无需真实账号。
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_ding_inbox.py tests/test_message_reliability.py tests/test_receiver_log_privacy.py
+.venv/bin/python -m pytest -q tests/test_ding_inbox.py tests/test_ding_feedback.py tests/test_login_item.py tests/test_harness_recovery.py tests/test_message_reliability.py tests/test_receiver_log_privacy.py
 ```
 
 如需额外验证附件、异步接待和会话恢复，先安装可选的 LangGraph 依赖。下列版本已通过本轮验证。缺少 Deep Agents 后端和 SDK 时，嵌套图集成用例会自动跳过。
