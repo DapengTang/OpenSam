@@ -176,9 +176,11 @@ struct ComponentSetupView: View {
     }
 
     private func openClient() {
-        let bundle = slot == "deepseek-harness" ? "com.deepseek.dsh" : "cn.trae.app"
-        let url = form.program.isEmpty ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) : URL(fileURLWithPath: form.program)
-        if let url, Bundle(url: url)?.bundleIdentifier == bundle { NSWorkspace.shared.open(url) }
+        let bundles = slot == "deepseek-harness" ? ["com.deepseek.dsh", "ai.deepseek.dsh.desktop.next"] : ["cn.trae.app"]
+        let url = form.program.isEmpty
+            ? bundles.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
+            : URL(fileURLWithPath: form.program)
+        if let url, let id = Bundle(url: url)?.bundleIdentifier, bundles.contains(id) { NSWorkspace.shared.open(url) }
         else { error = "请选择已安装的客户端。" }
     }
 

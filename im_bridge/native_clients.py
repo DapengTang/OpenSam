@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import plistlib
+import shutil
 
 from . import harness_runner, project_trae
 from .agent_base import AgentResult
@@ -9,22 +10,47 @@ from .deepseek_credentials import LoopError
 
 DSH = "deepseek-harness"
 TRAE = "trae-personal"
-APPS = {DSH: "DeepSeek Harness.app", TRAE: "Trae CN.app"}
-BUNDLES = {DSH: "com.deepseek.dsh", TRAE: "cn.trae.app"}
+NEXT = "ai.deepseek.dsh.desktop.next"
+APPS = {
+    DSH: {"com.deepseek.dsh": "DeepSeek Harness.app", NEXT: "DSH NEXT.app"},
+    TRAE: {"cn.trae.app": "Trae CN.app"},
+}
+
+
+def bundle_id(app):
+    return plistlib.loads((app / "Contents/Info.plist").read_bytes()).get("CFBundleIdentifier")
 
 
 def application(item):
-    name = APPS[item.native]
+    apps = APPS[item.native]
     candidates = [Path(item.program)] if item.program else [
-        Path("/Applications") / name, Path.home() / "Applications" / name]
+        root / name for name in apps.values() for root in (Path("/Applications"), Path.home() / "Applications")]
     for path in candidates:
         try:
-            info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
-            if path.is_absolute() and info.get("CFBundleIdentifier") == BUNDLES[item.native]:
+            if path.is_absolute() and bundle_id(path) in apps:
                 return path
         except (OSError, ValueError):
             continue
-    raise LoopError(f"请选择已安装的{name}。")
+    raise LoopError("请选择已安装的" + " 或 ".join(apps.values()) + "。")
+
+
+def dsh_command(app, profile):
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "USER") if k in os.environ}
+    env["DSH_TELEMETRY_DISABLED"] = "1"
+    cli = app / "Contents/Resources/runtime/cli/bin/dsh"
+    source = Path(__file__).parent
+    is_next = bundle_id(app) == NEXT
+    if is_next:
+        # Finder starts the bridge without the interactive shell's Node/npm paths.
+        env["PATH"] = os.pathsep.join([str(Path.home() / ".local/bin"), "/opt/homebrew/bin",
+                                       "/usr/local/bin", env.get("PATH", os.defpath)])
+        cli = shutil.which("dsh", path=env["PATH"])
+        if not cli or not shutil.which("node", path=env["PATH"]):
+            raise LoopError("DSH NEXT 需要安装 dsh 命令行工具和 Node.js。")
+    args = [str(cli), "--profile", profile or "headless", "--patch", str(source / "dsh-account.yml")]
+    if is_next:
+        args.extend(["--patch", str(source / "dsh-next.yml")])
+    return args, env
 
 
 def helper_path():
@@ -60,11 +86,8 @@ def execute_native(item, store, workspace, prompt, native_id="", *, write=False,
             raise LoopError("TRAE 已接单，等待回复超时。请到原会话核对结果。") from None
         return AgentResult(True, text=result["reply"], native_session_id=result["thread_id"], task_completed=True)
 
-    cli = app / "Contents/Resources/runtime/cli/bin/dsh"
-    args = [str(cli), "--profile", item.profile or "headless", "--patch", str(Path(__file__).with_name("dsh-account.yml"))]
+    args, env = dsh_command(app, item.profile)
     if native_id:
         args.extend(["--session-id", native_id])
     args.extend(["--permission-mode", "workspace-write" if write else "read-only", "--approval-policy", "never", "--json", "-"])
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "USER") if k in os.environ}
-    env["DSH_TELEMETRY_DISABLED"] = "1"
     return harness_runner.run(args, root, env, prompt, native_id, on_session=on_session, write=write)

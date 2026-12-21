@@ -15,7 +15,7 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
-from .native_clients import application, helper_path, DSH
+from .native_clients import application, dsh_command, helper_path, DSH
 from .deepseek_credentials import LoopError
 
 def info(kind="unknown", display="", message="", *, tone=None):
@@ -128,17 +128,16 @@ ProfileLoader.add_constructor("tag:yaml.org,2002:js", lambda loader, node: None)
 
 
 def dsh_identity(choice, path):
-    cli = str(Path(path) / "Contents/Resources/runtime/cli/bin/dsh")
+    base, env = dsh_command(Path(path), choice.profile)
     source = Path(__file__).parent
     version = ""
     if path.endswith(".app"):
         version = plistlib.loads((Path(path) / "Contents/Info.plist").read_bytes()).get("CFBundleShortVersionString", "")
-    base = [cli, "--profile", choice.profile or "headless", "--patch", str(source / "dsh-account.yml")]
     with tempfile.TemporaryDirectory(prefix="opensam-dsh-identity-") as name:
         folder = Path(name)
         def run(args, timeout):
             return subprocess.run([*base, *args], stdin=subprocess.DEVNULL, capture_output=True, cwd=folder,
-                                  timeout=timeout, env={**{k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "USER") if k in os.environ}, "DSH_TELEMETRY_DISABLED": "1"})
+                                  timeout=timeout, env=env)
         snapshot = run(["--dump-config"], 3)
         rows = yaml.load(snapshot.stdout, Loader=ProfileLoader) if snapshot.returncode == 0 else None
         if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("id") == "headless-runner"

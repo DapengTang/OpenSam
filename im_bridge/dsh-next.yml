@@ -1,0 +1,5 @@
+# Applied only to the standalone CLI launched for DSH NEXT.
+- id: agent-default-model
+  config:
+    provider: deepseek-account
+    model: deepseek-flash
