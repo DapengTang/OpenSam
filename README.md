@@ -228,7 +228,20 @@ Python 后端的消息入口负责启动接收器，任务路由模块负责选�
 .venv/bin/python -m pytest -q tests/test_persona.py tests/test_answer_followup.py tests/test_group_context.py tests/test_business_routing.py
 ```
 
-上述测试覆盖配置与路由。要验证本机账号和客户端是否能实际回复，请在 App 中检测已保存的连接，并在聊天页点名对应的 Agent。
+单独验证钉钉托管和消息回执时，可使用模拟消息运行以下测试，无需真实账号。
+
+```bash
+.venv/bin/python -m pytest -q tests/test_ding_inbox.py tests/test_message_reliability.py tests/test_receiver_log_privacy.py
+```
+
+如需额外验证附件、异步接待和会话恢复，先安装可选的 LangGraph 依赖。下列版本已通过本轮验证。缺少 Deep Agents 后端和 SDK 时，嵌套图集成用例会自动跳过。
+
+```bash
+.venv/bin/python -m pip install langgraph==1.2.19 langgraph-checkpoint-sqlite==3.1.3
+.venv/bin/python -m pytest -q tests/test_file_attachments.py tests/test_async_api.py tests/test_reception_checkpoint.py tests/test_attachment_api.py
+```
+
+要验证本机账号和客户端是否能实际回复，请在 App 中检测已保存的连接，并在聊天页点名对应的 Agent。
 
 ## 许可证
 
