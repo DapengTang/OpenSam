@@ -32,6 +32,9 @@ dingtalk:
   mention_keywords: []           # additional keywords to match for @mention (e.g. your name)
 
   # Optional independent user-account replies alongside Stream. Empty keeps existing behavior.
+  # Personal inbox needs a verified owner in this list AND the same Stream task owner.
+  # Replace [] with the indented list below only for a group where replies are authorized.
+  # Until managed in Settings, that group's @me messages follow the existing reply flow.
   personal_reply_rules: []
   # - conversation_id: "cid-example"
   #   name: "Example group"
