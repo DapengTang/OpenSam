@@ -249,6 +249,9 @@ class DingTalkStreamBot:
             attachment_loader=loader, raw=data, queued_revision=revision,
             chat_title=(data.get("conversationTitle") or "") if group else "",
         )
+        inbox = vars(self.router).get("ding_inbox")
+        if inbox and inbox.control(message):
+            return
         from .reception_dispatcher import dispatch_reply
         def deliver(reply):
             if getattr(reply, "project_recall", None):

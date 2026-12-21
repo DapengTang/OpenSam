@@ -34,7 +34,7 @@ class Directory:
                      current=p['profile'] == configured if configured else p.get('isOrgCurrent', False))
                 for p in rows if p.get('profile') and p.get('corpId')]
 
-    def search(self, platform, kind, query, organization=''):
+    def search(self, platform, kind, query, organization='', *, personal=False):
         query = query.strip()
         if not query:
             raise DirectoryError('请输入用户名称或群名称。')
@@ -55,7 +55,7 @@ class Directory:
         for row in data.get('result' if kind == 'user' else 'chats', []):
             if kind == 'user':
                 # Match the receiver's namespace: Stream staff ID vs DWS open ID.
-                identity = (row.get('meta', {}).get('staffId') or row.get('userId')) if self.config.dingtalk.mode == 'stream' else row.get('openDingTalkId')
+                identity = (row.get('meta', {}).get('staffId') or row.get('userId')) if not personal and self.config.dingtalk.mode == 'stream' else row.get('openDingTalkId')
             else:
                 identity = row.get('openConversationId')
             if not identity or str(identity) in seen:

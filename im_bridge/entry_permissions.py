@@ -28,7 +28,7 @@ ENTRIES = (
     Entry("feishu_group", "飞书群聊", "飞书", "通过群准入后，答复对群成员可见。"),
     Entry("dingtalk_dm", "钉钉私聊", "钉钉", "在已接入的钉钉私聊中回复原消息。"),
     Entry("dingtalk_group", "钉钉群聊", "钉钉", "在已准入的钉钉群回复。"),
-    Entry("dingtalk_personal", "钉钉群内本人待回", "钉钉", "仅适用于已配置代回复的群和身份。"),
+    Entry("dingtalk_personal", "钉钉个人代回复", "钉钉", "指定群和私聊的个人代回复，消息托管使用 SAM。"),
 )
 BY_ID = {item.id: item for item in ENTRIES}
 

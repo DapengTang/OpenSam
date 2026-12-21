@@ -138,6 +138,10 @@ def checked_personal(provider, model, messages, deadline):
     text = _personal_stage(provider, model, messages, deadline, "生成", personal_text)
     if not text:
         return ""
+    return text if review_personal(provider, model, text, deadline) else ""
+
+
+def review_personal(provider, model, text, deadline):
     # The reviewer never sees the sender's assumptions, earlier drafts or user preferences.
     safe = _personal_stage(
         provider, model,
@@ -152,7 +156,7 @@ def checked_personal(provider, model, messages, deadline):
         ],
         deadline, "审核", _review_result,
     )
-    return text if safe else ""
+    return safe
 
 
 def mount(app, store, routes):

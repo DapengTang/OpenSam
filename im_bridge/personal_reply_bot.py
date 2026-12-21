@@ -88,6 +88,9 @@ class PersonalReplyBot(DingTalkBot):
 
         def submit(event):
             group = event.get("conversation_id") if isinstance(event, dict) else None
+            if group not in self.rules and vars(self.router).get("ding_inbox"):
+                self._handle_event(event)
+                return
             if not isinstance(group, str) or group not in self.rules:
                 return
             # Backpressure rather than discarding callbacks on saturation.
@@ -177,6 +180,9 @@ class PersonalReplyBot(DingTalkBot):
 
     def _handle_event(self, event):
         if not isinstance(event, dict) or event.get("type") != AT_EVENT:
+            return
+        inbox = vars(self.router).get("ding_inbox")
+        if inbox and inbox.receive(self._profile, event):
             return
         rule = self.rules.get(event.get("conversation_id"))
         sender = event.get("sender_open_dingtalk_id")

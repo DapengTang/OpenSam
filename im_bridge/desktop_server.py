@@ -367,6 +367,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         group_context.mount(app, store)
         from . import persona
         persona.mount(app, store, desktop_agents)
+        from . import ding_inbox
+        ding_inbox.mount(app, store, desktop_agents)
         mount_memory_models(app, store)
         mount_work_ledger(app, store)
         from .entry_permissions import mount_entry_permissions

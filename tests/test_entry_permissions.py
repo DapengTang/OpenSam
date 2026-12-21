@@ -15,7 +15,7 @@ from im_bridge.desktop_server import create_app
 from im_bridge.message_router import IncomingMessage, MessageRouter
 
 
-ROWS = ["桌面聊天", "飞书私聊", "飞书群聊", "钉钉私聊", "钉钉群聊", "钉钉群内本人待回"]
+ROWS = ["桌面聊天", "飞书私聊", "飞书群聊", "钉钉私聊", "钉钉群聊", "钉钉个人代回复"]
 COLUMNS = ["SAM", "Codex", "DeepSeek Harness", "TRAE 个人版"]
 
 

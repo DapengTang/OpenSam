@@ -222,6 +222,8 @@ def main():
                             if selected and getattr(config, name).enabled]
                 replies = router.reply_runtime = ReplyRuntime(config, router, channels)
             if start_dt:
+                from .ding_inbox_runtime import start as start_inbox
+                threads.extend(start_inbox(config, router))
                 t = start_dingtalk(config, router)
                 if t:
                     threads.append(t)
