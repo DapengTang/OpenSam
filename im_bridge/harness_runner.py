@@ -70,12 +70,13 @@ def _stop(proc):
     proc.wait()
 
 
-def _stream(proc, prompt, expected, on_session, idle):
+def _stream(proc, prompt, expected, on_session, idle, total=None):
     remaining = memoryview(prompt.encode())
     buffer = bytearray()
     stderr = bytearray()
     sid, final, failure = "", None, ""
-    deadline = time.monotonic() + idle
+    hard_stop = time.monotonic() + total if total is not None else float("inf")
+    deadline = min(time.monotonic() + idle, hard_stop)
     last_step = 0
     with selectors.DefaultSelector() as poll:
         poll.register(proc.stdout, selectors.EVENT_READ)
@@ -153,7 +154,7 @@ def _stream(proc, prompt, expected, on_session, idle):
                         "tool_result",
                         "final",
                     ):
-                        deadline = time.monotonic() + idle
+                        deadline = min(time.monotonic() + idle,hard_stop)
     try:
         code = proc.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -167,7 +168,7 @@ def _stream(proc, prompt, expected, on_session, idle):
     return AgentResult(True, text=final["text"], native_session_id=sid, task_completed=True)
 
 
-def run(args, root, env, prompt, expected="", *, on_session=None, write=False, idle=None):
+def run(args, root, env, prompt, expected="", *, on_session=None, write=False, idle=None, total=None):
     if expected and not SESSION.fullmatch(expected):
         raise HarnessError("session")
     emit("harness", "status", "DeepSeek Harness", "本轮允许工作区写入" if write else "本轮只读", "running")
@@ -185,7 +186,7 @@ def run(args, root, env, prompt, expected="", *, on_session=None, write=False, i
         raise HarnessError("launch") from None
     with proc:
         try:
-            result = _stream(proc, prompt, expected, on_session, idle or IDLE_SECONDS)
+            result = _stream(proc, prompt, expected, on_session, idle or IDLE_SECONDS, total)
         except BaseException as exc:
             _stop(proc)
             if isinstance(exc, OSError):

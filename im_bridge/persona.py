@@ -87,7 +87,7 @@ def instructions(p, *, personal=False, group=False):
         )
     if personal:
         lines.append(
-            '只返回 JSON 对象 {"action":"reply|clarify|silent","text":"正文","personal_claim":false}。'
+            'action 必须从 reply、clarify、silent 中选一个，不能合并。只返回 JSON 对象，例如 {"action":"clarify","text":"你指的是哪个页面？","personal_claim":false}。'
             "凡涉及本人实际日程、状态、行踪、承诺或经历的断言，personal_claim 必须为 true，选择沉默。"
         )
     elif group:
@@ -131,6 +131,11 @@ def _personal_stage(provider, model, messages, deadline, stage, validate):
                 "\n上次输出格式无效。仅输出符合上述字段要求的 JSON 对象，"
                 "布尔值用 true 或 false，不附解释或代码围栏。保留原有安全限制。"
             )
+            if stage == "生成":
+                system["content"] += (
+                    ' 必填字段 action、text、personal_claim。询问缺失信息时 action 只填 clarify。'
+                    '无法核实的个人事实或无需回答时返回 {"action":"silent","text":"","personal_claim":true}。'
+                )
             messages = [system, *messages[1:]]
 
 
